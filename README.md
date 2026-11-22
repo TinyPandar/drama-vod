@@ -92,6 +92,33 @@ Docker Compose 点播系统：VOD Core 视频云（Java 21 + Spring Boot 控制�
 5. `docs/capacity.md`、`docs/design-qa.md` 写完，每个数字和结论都能对应到证据或标明未验证。
 6. 现有检查不退步：`mvn test`、`scripts/test_*.py`、Compose live CI 里的全部脚本、故障注入，附这次真实跑过的结果。
 
+### 实现说明（进行中，2026-11-22）
+
+以下是实现者写的，不属于需求原文。
+
+**拍板结果**：压测工具用 k6（`grafana/k6`，本次 v2.4.0，digest 记在每次运行的 `env.txt`）；在开发机上同机压测，只给相对数字和瓶颈位置；负载均衡方案第 4 步再定。
+
+**压测机器**：Windows 11 + Docker Desktop 27.3.1（WSL2，内核 6.18），宿主 Intel i3-12100F 4 核 8 线程 / 31.8 GB，Docker 可用 8 个逻辑核 / 15.5 GB。k6 与被测栈在同一台机器、同一个 Docker 虚拟机里，k6 自己也吃 CPU；数字只能当相对值和瓶颈位置看，不是通用结论。
+
+**怎么跑**（仓库根目录，Git Bash / Linux 都可以；`.env` 已写好）：
+
+```bash
+export MSYS_NO_PATHCONV=1 COMPOSE_PROJECT_NAME=drama-vod-cap COMPOSE_PATH_SEPARATOR=:
+export COMPOSE_FILE=docker-compose.yml:loadtest/docker-compose.loadtest.yml   # 端口冲突时再追加一个不提交的 override
+docker compose up -d --build
+loadtest/run.sh fixtures 24 30          # 一次：24 个 30 秒 720x1280 片源 + Demo 一部剧两集，等 READY
+loadtest/baseline.sh                    # 全部基线场景（约 35 分钟）；ONLY="play_core hls_hit" 只跑部分
+loadtest/run.sh k6 play_core 64 60s     # 单个场景：场景 并发 时长
+loadtest/run.sh transcode 8 30          # 一批 8 个 30 秒片源，上传到 READY
+```
+
+- `loadtest/k6/vod.js`：场景 `play_core`（POST playback-token）、`play_demo`（Demo `GET /api/episodes/{id}/play`，会为本集和下一集各向 Core 签一次）、`tenant_get`（`GET /api/v1/assets/{id}`）、`hls_hit`（预热后随机拉 master / 子列表 / 分片）、`hls_cold`（每轮清空 nginx 缓存并重启 nginx，每个地址拉一次）。闭环模型，无思考时间。`LOAD_BASE=http://vod-api:8001` 绕过 nginx 直打 vod-api，只用于诊断。
+- `loadtest/vodload.py`：在 worker 镜像里跑（自带 Python 3.12 和 ffmpeg，宿主机不用装），准备数据、刷新签名地址、跑上传 + 转码吞吐。不读也不打印口令。
+- `loadtest/run.sh`：每次先等 nginx 里的 TIME_WAIT 回收、同并发预热 10 秒（丢弃），再正式跑；压测前后读各容器 cgroup 的 `usage_usec` 算精确平均核数，期间每 2 秒 `docker stats` 记内存和瞬时 CPU。结果写到 `data/capacity/results/<时间>_<场景>/`（不入库），`loadtest/summarize.py` 汇总成表。
+- `loadtest/docker-compose.loadtest.yml`：只在压测时叠加，把租户限流额度调到压不满（默认 50 rps 会让结果变成「限流的速度」）；限流代码照常执行。
+
+为什么不用 `docker stats` 的 CPU 当结论：它是瞬时样本。RabbitMQ 空闲时 `docker stats` 能读到 141%，按 cgroup 累计算 20 秒平均只有 0.42 核，主要是每 5 秒一次、每次约 0.6 秒的 `rabbitmq-diagnostics ping` 健康检查。
+
 ## 路线 C：Demo 迁到视频云（`plan/demo-on-core`，从 `plan/asset-lifecycle` 叠出，2026-11-21 已合并到 `main`）
 
 ### 为什么
