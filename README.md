@@ -194,6 +194,23 @@ Core 开播现在和只读租户 API（直打 2920 / 3088 QPS）同一量级，�
 
 负载在副本间是均匀的（每个副本核数几乎相同）。api × 2 并发 64 的第 3 轮只有 83.1 对象/秒，原因没查到，照实列出。api × 4 时每个副本只用约 0.3 核、MinIO 约 0.2 核，冷缓存吞吐不再按副本数线性增长，新的限制在哪里**没有定位**（候选：每轮只有 744 个对象、约 3.5 秒，启动开销占比大；nginx 把回源结果写进缓存卷的磁盘 I/O）。Demo 开播在 api × 4 时 vod-api 约 0.95 核、MySQL 约 0.6 核、每个 api 约 0.6 核，同样没有单一组件吃满；Demo 的 `db()` 每次查询都新建一条 MySQL 连接，是一个候选，但 Demo 是客户而不是 Core，本轮不改。
 
+**④ ApiKeyFilter 缓存**（`9dbd1eb`，Frank 2026-11-25 要求本轮做，先诊断再改）。`loadtest/keycache_compare.sh` 一次跑完诊断和前后对比：全部直打 vod-api（经 nginx 的单列），并发 64，各 60 秒，同一次启动里只切换 `LOADTEST_KEY_CACHE_TTL_MS` / `LOADTEST_RATELIMIT_ENABLED` 重建 vod-api。下表是第 2 遍（2026-11-25 01:48–02:08，期间抽查没有外部负载）：
+
+| 场景 | 缓存关 | 缓存关 + 限流关 | 缓存开（ttl 5000 ms） |
+|---|---|---|---|
+| `healthz`（不鉴权、不读库） | 16204.6 QPS，vod-api 约 2.2 核 | | |
+| `auth_only`（`GET /api/v1/uploads/config`，只过 ApiKeyFilter） | 6017.3，MySQL 1.25 核 | 7765.9，MySQL 1.50 | **11811.3，MySQL 0.01** |
+| `tenant_get`（鉴权 + 读资产） | 3487.4 / P99 49.0 ms | | **4653.3 / 38.1 ms（+33%）** |
+| `play_core`（鉴权 + 读资产 + 签 token） | 4129.8 / 40.1 ms，MySQL 1.36 | | **5655.4 / 30.3 ms（+37%），MySQL 0.79** |
+| 经 nginx `tenant_get` | 2858.1 | | **3731.1（+31%）** |
+| 经 nginx `play_core` | 3364.1 | | **4392.5（+31%）** |
+
+诊断依据：只加上鉴权，上限从 16.2k 掉到 6.0k；其中查 Key 表是大头（关掉限流也只有 7.8k），限流每请求一次的 Redis Lua 再从 7.8k 降到 6.0k。第 1 遍（01:27–01:46）和本机外部单元测试及我自己跑的测试重叠，数字偏低但方向一致（`auth_only` 5226.8 → 8089.4，`tenant_get` 2865.4 → 3781.5，经 nginx `tenant_get` 2365.0 → 2913.5），作废不用。
+
+失效语义（`vod.auth.ApiKeyCache`，`VOD_AUTH_KEY_CACHE_TTL_MS`，默认 5000，0 关闭）：Key 到期（`expires_at`）精确生效，不受 ttl 影响；本实例经管理接口撤销 / 轮换 Key、停用租户，提交后立即清该租户缓存；别的 vod-api 实例（或直接改库）最多晚 ttl；未知 / 无效 Key 不缓存；资产没有缓存，删除立即生效。测试：`ApiKeyCacheTest` 5 个（可控时钟）、`ApiKeyCacheH2Test` / `ApiKeyCacheMysqlTest` 各 7 个（整套 Spring 上下文，含「直接改库撤销 / 停用后 ≤ ttl + 0.5 s 变 401」「Key 1 秒后到期，2.2 秒时已 401、不等 3 秒 ttl」「删除资产立即 404」）；`mvn test` 202 个，0 失败 0 跳过。
+
+**Redis 开 AOF**（Frank 2026-11-25 要求）：`redis-server --appendonly yes --appendfsync everysec`，数据放 `redis-data` 卷。开播次数的暂存计数在 Redis 重启时最多丢约 1 秒。
+
 为什么不用 `docker stats` 的 CPU 当结论：它是瞬时样本。RabbitMQ 空闲时 `docker stats` 能读到 141%，按 cgroup 累计算 20 秒平均只有 0.42 核，主要是每 5 秒一次、每次约 0.6 秒的 `rabbitmq-diagnostics ping` 健康检查。
 
 ## 路线 C：Demo 迁到视频云（`plan/demo-on-core`，从 `plan/asset-lifecycle` 叠出，2026-11-21 已合并到 `main`）
