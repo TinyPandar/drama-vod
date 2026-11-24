@@ -117,6 +117,39 @@ loadtest/run.sh transcode 8 30          # 一批 8 个 30 秒片源，上传到 
 - `loadtest/run.sh`：每次先等 nginx 里的 TIME_WAIT 回收、同并发预热 10 秒（丢弃），再正式跑；压测前后读各容器 cgroup 的 `usage_usec` 算精确平均核数，期间每 2 秒 `docker stats` 记内存和瞬时 CPU。结果写到 `data/capacity/results/<时间>_<场景>/`（不入库），`loadtest/summarize.py` 汇总成表。
 - `loadtest/docker-compose.loadtest.yml`：只在压测时叠加，把租户限流额度调到压不满（默认 50 rps 会让结果变成「限流的速度」）；限流代码照常执行。
 
+#### 单机基线（2026-11-24 14:06–14:39，`loadtest/baseline.sh`，提交 `8cffd9d`）
+
+条件：上面那台机器、同机压测；数据为 24 个 30 秒 720x1280 片源（每个 3 档码率、31 个 HLS 对象，共 744 个）+ Demo 一部剧两集；每档 60 秒，正式跑前同并发预热 10 秒；1 个 vod-api、1 个 api、1 个 worker。核数 = cgroup 平均核数。原始结果在 `data/capacity/results/20261124-*`（本机，不入库）。
+
+| 场景 | 并发 | QPS | P50 / P95 / P99 ms | 错误率 | 主要 CPU（核） |
+|---|---|---|---|---|---|
+| Core 开播 `play_core`（经 nginx） | 16 | 201.3 | 76.9 / 95.1 / 124.8 | 0% | vod-api 0.46，MySQL 0.32 |
+| 同上 | 64 | 205.4 | 308.3 / 422.8 / 507.3 | 0% | vod-api 0.43，MySQL 0.32 |
+| Demo 开播 `play_demo` | 16 | 98.7 | 157.7 / 194.4 / 234.7 | 0% | api 0.48，MySQL 0.35，vod-api 0.34 |
+| 同上 | 64 | 99.8 | 633.1 / 758.8 / 844.2 | 0% | api 0.51 |
+| 租户 API `tenant_get`（经 nginx） | 16 | 1312.4 | 10.6 / 22.9 / 32.9 | **64.15%（502）** | **nginx 4.48**，vod-api 0.51 |
+| 同上 | 64 | 1360.1 | 23.5 / 131.8 / 184.0 | **65.45%（502）** | **nginx 4.64** |
+| 诊断：`tenant_get` 直打 vod-api | 16 | 3017.3 | 4.6 / 9.2 / 13.6 | 0% | vod-api 2.46，MySQL 1.60 |
+| 同上 | 64 | 3125.0 | 18.3 / 40.4 / 54.3 | 0% | vod-api 2.85，MySQL 1.73 |
+| 诊断：`play_core` 直打 vod-api | 16 | 202.4 | 78.2 / 96.7 / 107.5 | 0% | vod-api 0.37，MySQL 0.31 |
+| 同上 | 64 | 167.4 | 369.5 / 576.5 / 735.3 | 0% | vod-api 0.32，MySQL 0.27 |
+| 分片命中 `hls_hit` | 16 | 9067.4 | 1.1 / 4.4 / 7.9 | 0%（全部 HIT） | nginx 1.38；k6 瞬时峰值 446% |
+| 同上 | 64 | 9118.6 | 4.4 / 19.3 / 30.8 | 0% | nginx 1.48；k6 454% |
+| 同上 | 256 | 8742.6 | 19.8 / 55.3 / 88.1 | 0% | nginx 1.49；k6 454% |
+| 分片冷缓存 `hls_cold`（3 轮 × 744 个对象，全部 MISS） | 16 | 103.6 / 111.7 / 117.6 | P95 335 / 307 / 281 | 0% | 回源 api 0.61，MinIO 0.17 |
+| 同上 | 64 | 111.3 / 112.6 / 116.7 | P95 1214 / 1175 / 1133 | 0% | 回源 api 0.59，MinIO 0.12 |
+| 上传 + 转码 8 × 30 秒，1 个 worker | — | 7.64 个/分钟 = 3.82 分钟片源/分钟 | 排队 P50 27.8 s / P95 51.8 s；转码 P50 7.7 s；端到端 P50 35.4 s | 8/8 成功 | worker 4.05 |
+
+更早一次（2026-11-22 20:44–21:20）的同一矩阵有一半时间和本机另一个任务的单元测试重叠，`tenant_get`、`hls_*`、`transcode` 那几组明显偏低，作废；没被干扰的 `play_core` 两组（202.6 / 206.0 QPS）与本次一致。
+
+#### 瓶颈与依据
+
+1. **开播写库是串行点（Core 开播、Demo 开播）**。`PlaybackService.issueToken` 每次调 `UsageService.addPlay`（`vod-api/src/main/java/vod/usage/UsageService.java:80`），对同一租户当天那一行 `vod_usage_daily` 做 `UPDATE … +1`；行锁持有到提交刷盘。依据：并发 1 / 16 / 64 吞吐 140 / 202 / 167~205 QPS 不涨，P50 6.6 → 78 → 370 ms 随并发线性增长，vod-api 和 MySQL 都只有约 0.3~0.5 核；同条件下不写库的 `tenant_get` 是 3017 QPS / P50 4.6 ms。Demo 开播每次签两次（本集 + 下一集），所以约是 Core 的一半（99 QPS）。
+2. **nginx → vod-api 没有连接复用，持续高 QPS 会耗尽本地端口**。`/api/v1/` 用 `set $vod_upstream …; proxy_pass http://$vod_upstream`（`nginx/templates/default.conf.template:59-70`），没有 upstream `keepalive`，每个请求一条新 TCP 连接；nginx 容器的临时端口 32768–60999（28232 个）在 TIME_WAIT 里压 60 秒，持续超过约 470 新连接/秒就报 `connect() … (99: Address not available)`（本次 40 分钟内 104010 条），返回 502，nginx 自己吃到约 4.5 核。直打 vod-api 同场景 0% 错误。开播目前被第 1 条卡在约 200 QPS，碰不到这里；第 1 条修完后这里会是下一道墙。
+3. **冷缓存回源卡在单进程 FastAPI**。回源路径是 nginx → Demo 的 `api` 服务 `/internal/origin`（`api/main.py:93-120`，同步函数 + 64 KB 同步生成器流式转发），`api/Dockerfile` 只起一个 uvicorn 进程。依据：并发 16 → 64 吞吐都在约 104~117 对象/秒（约 480~540 Mbit/s），P95 从约 300 ms 涨到约 1170 ms；api 稳定在约 0.6 核（单进程 + GIL），MinIO 只有 0.12~0.17 核。
+4. **分片命中路径没测到 nginx 的上限**：约 8.7k~9.1k QPS 时 nginx 只用约 1.5 核，k6 自己瞬时峰值约 4.5 核，加上被测栈，8 个逻辑核已接近用满。这只能说明「命中路径在这台机器上至少有约 9k QPS」，上限受压测机限制；「接收约 40 Gbit/s」是 Docker 虚拟机内的回环流量，不代表带宽。
+5. **转码**：1 个 worker 的 ffmpeg 不限线程，平均已用约 4 核（8 个逻辑核的一半），所以同机加副本的收益会很快见顶，留到第 4 步实测。
+
 为什么不用 `docker stats` 的 CPU 当结论：它是瞬时样本。RabbitMQ 空闲时 `docker stats` 能读到 141%，按 cgroup 累计算 20 秒平均只有 0.42 核，主要是每 5 秒一次、每次约 0.6 秒的 `rabbitmq-diagnostics ping` 健康检查。
 
 ## 路线 C：Demo 迁到视频云（`plan/demo-on-core`，从 `plan/asset-lifecycle` 叠出，2026-11-21 已合并到 `main`）
