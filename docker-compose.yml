@@ -46,6 +46,10 @@ services:
 
   redis:
     image: redis:7-alpine
+    # plan/capacity：开播次数先在 Redis 累加、定时写回 MySQL。开 AOF（每秒刷盘），Redis 重启最多丢约 1 秒的增量；
+    # 数据放命名卷，重建容器也保留。播放计数、热榜、限流计数同样受益。
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes: [redis-data:/data]
     ports: ["6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -124,7 +128,7 @@ services:
       rabbitmq: {condition: service_healthy}
       redis: {condition: service_healthy}
 
-  worker:                     # FFmpeg 转码 worker，可 scale：docker compose up -d --scale worker=2
+  worker:                     # FFmpeg 转码 worker；副本数见下方 deploy.replicas（WORKER_REPLICAS），也可 --scale worker=N
     build: {context: ./worker, network: host}
     environment:
       <<: *app-env
@@ -152,6 +156,15 @@ services:
       WORKER_POSTER_MAX_WIDTH: ${WORKER_POSTER_MAX_WIDTH:-}
       # 路线 C：旧 Demo 转码链路默认停用；排空遗留的旧任务时设 1
       WORKER_LEGACY_ENABLED: ${WORKER_LEGACY_ENABLED:-}
+      # plan/capacity：收到 SIGTERM 后手上任务的宽限秒数，到点没做完就放弃租约、退回队列由别的 worker 接手。
+      # 必须明显小于下面的 stop_grace_period（留出放弃租约、退出的时间，建议至少少 10 秒），否则 Docker 先 SIGKILL。
+      WORKER_STOP_GRACE_SECONDS: ${WORKER_STOP_GRACE_SECONDS:-45}
+      # plan/capacity：FFmpeg 线程数（解码 / 滤镜 / 每个编码器）；留空或 0 = ffmpeg 按核数自定（原行为）
+      WORKER_FFMPEG_THREADS: ${WORKER_FFMPEG_THREADS:-}
+    # plan/capacity：副本数（.env 的 WORKER_REPLICAS，缺省 1）；手动 docker compose up -d --scale worker=N 仍可用。
+    deploy:
+      replicas: ${WORKER_REPLICAS:-1}
+    stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-60s}
     depends_on:
       api: {condition: service_started}
 
@@ -194,3 +207,4 @@ volumes:
   minio-data:
   mysql-data:
   nginx-cache:
+  redis-data:

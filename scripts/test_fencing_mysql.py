@@ -343,6 +343,74 @@ class CancelFence(Base):
         self.assertEqual(self.c.execute(CANCEL_SQL, (job_id, 1)), 0)  # 再取消：0 行，接口按已取消幂等返回
 
 
+class ReleaseLease(Base):
+    """plan/capacity：worker 优雅退出时主动放弃租约。放弃后别人立即能领（不等 locked_until），旧进程写不进去。"""
+
+    def check(self, origin):
+        table = "vod_transcode_job" if origin == "core" else "transcode_job"
+        if origin == "core":
+            job_id, asset_id = self.core_job()
+            episode_id = None
+        else:
+            job_id, asset_id, episode_id = self.legacy_job()
+        self.assertTrue(fencing.claim(self.c, origin, job_id, "stopping", 1800))  # 长租约：不放弃就要等 30 分钟
+        old = self.job(job_id, table)
+        self.assertEqual(fencing.update_asset_status(self.c, origin, asset_id, job_id, old["claim_version"], "TRANSCODING"), 1)
+        self.assertFalse(fencing.release_lease(self.c, origin, job_id, old["claim_version"] - 1), "版本不对不能放")
+        self.assertTrue(fencing.release_lease(self.c, origin, job_id, old["claim_version"]))
+        after = self.job(job_id, table)
+        self.assertEqual(after["status"], "PENDING")
+        self.assertEqual(after["claim_version"], old["claim_version"] + 1)
+        self.assertEqual(after["attempts"], old["attempts"] - 1, "停机不消耗重试次数")
+        self.assertIsNone(after["locked_until"])
+        self.assertIsNone(after["worker_id"])
+        v_old = old["claim_version"]
+        # 放弃后的旧进程：续租、改资产、失败收尾、成功提交、再放弃，全都过不了围栏
+        self.assertFalse(fencing.renew_lease(self.c, origin, job_id, v_old, 60))
+        self.assertEqual(fencing.update_asset_status(self.c, origin, asset_id, job_id, v_old, "FAILED"), 0)
+        self.assertEqual(fencing.record_failure(self.c, origin, job_id, v_old, True, "late", "TIMEOUT"), 0)
+        self.conn.begin()
+        self.assertFalse(fencing.commit_success(self.c, origin, job_id, v_old, asset_id, "p/", 1000, 720, 1280,
+                                                [("720p", 720, 1280, 2500)], episode_id))
+        self.conn.rollback()
+        self.assertFalse(fencing.release_lease(self.c, origin, job_id, v_old))
+        # 别的 worker 立即领到（租约原本还有约 30 分钟）
+        self.assertTrue(fencing.claim(self.c, origin, job_id, "other", 1800))
+        new = self.job(job_id, table)
+        self.assertEqual((new["status"], new["claim_version"], new["attempts"], new["worker_id"]),
+                         ("RUNNING", v_old + 2, old["attempts"], "other"))
+        if origin == "core":
+            output_prefix.insert_writing(self.c, asset_id, job_id, new["claim_version"], "p/")
+        self.conn.begin()
+        self.assertTrue(fencing.commit_success(self.c, origin, job_id, new["claim_version"], asset_id, "p/", 1000, 720,
+                                               1280, [("720p", 720, 1280, 2500)], episode_id))
+        self.conn.commit()
+        self.assertEqual(self.job(job_id, table)["status"], "SUCCEEDED")
+
+    def test_core(self):
+        self.check("core")
+
+    def test_legacy(self):
+        self.check("legacy")
+
+    def test_cannot_release_cancelled_or_finished_job(self):
+        job_id, _ = self.core_job()
+        fencing.claim(self.c, "core", job_id, "w1", 60)
+        v = self.job(job_id)["claim_version"]
+        self.assertEqual(self.c.execute(CANCEL_SQL, (job_id, 1)), 1)
+        self.assertFalse(fencing.release_lease(self.c, "core", job_id, v), "已取消：围栏不在自己手里，不能改回 PENDING")
+        self.assertEqual(self.job(job_id)["status"], "CANCELLED")
+
+    def test_released_job_is_not_picked_by_sweeper_until_pending_age(self):
+        job_id, _ = self.core_job()
+        fencing.claim(self.c, "core", job_id, "w1", 1800)
+        fencing.release_lease(self.c, "core", job_id, self.job(job_id)["claim_version"])
+        # 刚放弃的任务靠退回队列的消息立即被领；sweeper 只兜底「PENDING 太久没人领」
+        self.assertNotIn(job_id, {r["id"] for r in fencing.due_jobs(self.c, "core", 120)})
+        self.c.execute("UPDATE vod_transcode_job SET updated_at=NOW() - INTERVAL 10 MINUTE WHERE id=%s", (job_id,))
+        self.assertIn(job_id, {r["id"] for r in fencing.due_jobs(self.c, "core", 120)})
+
+
 class Sweeper(Base):
     def test_due_jobs(self):
         stale_pending, _ = self.core_job("PENDING")

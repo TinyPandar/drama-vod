@@ -112,6 +112,23 @@ def claim(c, origin, job_id, worker_id, lease_seconds):
     return n == 1
 
 
+def release_lease(c, origin, job_id, version):
+    """plan/capacity：优雅退出时主动放弃租约，让别的 worker 立即能领（不用等 locked_until 过期）。
+
+    只有仍持有围栏（RUNNING + 自己的 claim_version）才放：任务回到 PENDING，claim_version +1（放弃后的旧进程
+    再写任何东西都过不了围栏），attempts −1（停机不算一次失败，不消耗重试次数），清掉 locked_until / worker_id。
+    资产状态不动（仍是 TRANSCODING，下一个领取者照常处理）。返回 True 表示放成功。
+    claim_version 每次 +1，匹配到的行一定有变化，PyMySQL 返回 1。
+    """
+    extra = ", next_attempt_at=NULL" + _core_touch(origin) if origin == "core" else ""
+    n = c.execute(
+        f"UPDATE {job_table(origin)} SET status='PENDING', claim_version=claim_version+1, "
+        f"attempts=GREATEST(attempts-1, 0), locked_until=NULL, worker_id=NULL{extra} "
+        "WHERE id=%s AND claim_version=%s AND status='RUNNING'",
+        (job_id, version))
+    return n == 1
+
+
 def fence_held(c, origin, job_id, version):
     """任务仍是 RUNNING 且 claim_version 没变。取消会把状态改成 CANCELLED 并 +1 版本。"""
     c.execute(f"SELECT 1 FROM {job_table(origin)} WHERE id=%s AND claim_version=%s AND status='RUNNING'",

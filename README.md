@@ -209,7 +209,25 @@ Core 开播现在和只读租户 API（直打 2920 / 3088 QPS）同一量级，�
 
 失效语义（`vod.auth.ApiKeyCache`，`VOD_AUTH_KEY_CACHE_TTL_MS`，默认 5000，0 关闭）：Key 到期（`expires_at`）精确生效，不受 ttl 影响；本实例经管理接口撤销 / 轮换 Key、停用租户，提交后立即清该租户缓存；别的 vod-api 实例（或直接改库）最多晚 ttl；未知 / 无效 Key 不缓存；资产没有缓存，删除立即生效。测试：`ApiKeyCacheTest` 5 个（可控时钟）、`ApiKeyCacheH2Test` / `ApiKeyCacheMysqlTest` 各 7 个（整套 Spring 上下文，含「直接改库撤销 / 停用后 ≤ ttl + 0.5 s 变 401」「Key 1 秒后到期，2.2 秒时已 401、不等 3 秒 ttl」「删除资产立即 404」）；`mvn test` 202 个，0 失败 0 跳过。
 
-**Redis 开 AOF**（Frank 2026-11-25 要求）：`redis-server --appendonly yes --appendfsync everysec`，数据放 `redis-data` 卷。开播次数的暂存计数在 Redis 重启时最多丢约 1 秒。
+**Redis 开 AOF**（Frank 2026-11-25 要求）：`redis-server --appendonly yes --appendfsync everysec`，数据放 `redis-data` 卷。开播次数的暂存计数在 Redis 重启时最多丢约 1 秒。栈上确认 `CONFIG GET appendonly` = `yes`。
+
+#### Worker 副本数与平滑扩缩（第 3 步，2026-11-25）
+
+- **副本数**：`docker-compose.yml` 的 worker 加 `deploy.replicas: ${WORKER_REPLICAS:-1}`。栈上实测：`WORKER_REPLICAS=3 docker compose up -d` 起 3 个；不设回到 1 个；`--scale worker=2` 仍然起 2 个。
+- **优雅退出**（`worker/worker.py`）：SIGTERM / SIGINT 只置一个标志；pika 的 IO 循环每 0.5 秒检查一次，先 `basic_cancel` 不再领新任务（已经送到的消息 `nack` 退回），手上没有任务就退出。有任务时它继续做；`WORKER_STOP_GRACE_SECONDS`（默认 45）到点还没提交，就像围栏丢失一样杀掉 ffmpeg、停止上传，把自己的 WRITING 前缀置 GARBAGE，然后 `fencing.release_lease`：任务回 PENDING、`claim_version` +1、`attempts` −1（停机不消耗重试次数），消息 `nack(requeue)` 退回队列，别的 worker 立即领取。已经进入成功事务的不打断。compose `stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-60s}`，比宽限期多 15 秒用于放弃租约和退出。围栏不变：放弃后 `claim_version` 已变，旧进程的续租、改资产、失败收尾、成功提交、再次放弃全部写不进去。
+- **FFmpeg 线程数**：`WORKER_FFMPEG_THREADS`，> 0 时解码（`-threads` 在 `-i` 前）、滤镜图（`-filter_complex_threads`）、编码器（输出选项 `-threads`）都限到这个数；不设或 0 时命令与原来逐字相同（单测核对）。
+- **测试**：`scripts/test_fencing_mysql.py` 新增 `ReleaseLease` 4 个（真 MySQL 8.4：core / legacy 放弃后别人立即领到、旧版本六种写入全部被挡、已取消的任务不能放、刚放弃的任务不被 sweeper 误投），全文件 34 个通过；`scripts/test_worker_reliability.py` 新增 `GracefulShutdownTest` 8 个、`FfmpegThreadsTest` 2 个，全文件 49 个通过、0 跳过（worker 镜像里的 Python 3.12）。
+- **栈上**：空闲 worker `docker stop` 0.5 秒退出（exit 0，日志 `worker_stopping` → `worker_stopped`）。`scripts/fault_inject.py` 新增场景 `stop`：两个 worker、租约故意设成 600 秒、宽限期 5 秒，转码 60 秒片源时 `docker stop` 正在跑的那个 worker。结果（全部 7 个场景一起跑，2026-11-25）：
+
+```
+PASS kill / dup / minio / rabbitmq / cancel / gc （原有 6 个）
+PASS stop: asset 54=READY, job 52 SUCCEEDED claim_version 1->3 attempts=1; lease_released by old=1, old job_done=0,
+     starts=[('7df90bd9fd3b-1', 1), ('cad28c549578-1', 3)]; stop took 6.0s (exit 0), taken over after 6.2s
+     (limit grace 5s + 15s; lease 600s), READY after 20.8s
+7/7 scenarios passed
+```
+
+  单独跑 `--only stop` 一次：5.9 秒退出、6.1 秒被接手、20.7 秒 READY。本机没有 ffmpeg，`fault_inject.py` 改为在这种情况下用 worker 镜像里的 ffmpeg 生成同规格片源（断言不变）；宿主机按 CI 的做法 `pip install --user pymysql`。
 
 为什么不用 `docker stats` 的 CPU 当结论：它是瞬时样本。RabbitMQ 空闲时 `docker stats` 能读到 141%，按 cgroup 累计算 20 秒平均只有 0.42 核，主要是每 5 秒一次、每次约 0.6 秒的 `rabbitmq-diagnostics ping` 健康检查。
 
