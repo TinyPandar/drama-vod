@@ -45,6 +45,11 @@ vod:
     login:
       rate-per-second: 1000
       burst: 100000
+  usage:
+    # 测试默认不用 Redis：开播直接写库；写回逻辑由 PlayUsageFlusherTest 用内存计数器直接测。
+    play-counter:
+      redis-url: ""
+      flush-interval-ms: 3600000
   api:
     page-size-default: 20
     page-size-max: 50

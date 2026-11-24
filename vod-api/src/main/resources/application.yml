@@ -116,6 +116,14 @@ vod:
       burst: ${VOD_RATELIMIT_WEBHOOK_BURST:20}
   usage:
     max-history-days: ${VOD_USAGE_MAX_HISTORY_DAYS:90}
+    # plan/capacity：开播次数（play_requests）先在 Redis 累加，定时写回 MySQL；GET /api/v1/usage 最多晚一个写回周期。
+    # redis-url 为空或 enabled=false 时每次开播直接写库（原行为）；Redis 出错时自动退回直接写库。
+    play-counter:
+      enabled: ${VOD_USAGE_PLAY_COUNTER_ENABLED:true}
+      redis-url: ${VOD_USAGE_PLAY_REDIS_URL:${REDIS_URL:}}
+      redis-timeout-ms: ${VOD_USAGE_PLAY_REDIS_TIMEOUT_MS:200}
+      flush-interval-ms: ${VOD_USAGE_PLAY_FLUSH_INTERVAL_MS:10000}
+      flush-retention-seconds: ${VOD_USAGE_PLAY_FLUSH_RETENTION_SECONDS:86400}
   idempotency:
     ttl-seconds: ${VOD_IDEMPOTENCY_TTL_SECONDS:86400}
   jobs:

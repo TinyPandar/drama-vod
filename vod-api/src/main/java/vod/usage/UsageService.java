@@ -17,6 +17,13 @@ public class UsageService {
     private final long defaultStorageQuotaBytes;
     private final QuotaService quotas;
     private final int maxHistoryDays;
+    private PlayCounter playCounter;
+
+    /** 由 Spring 注入；直接 new 的单测不设，addPlay 直接写库。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPlayCounter(PlayCounter playCounter) {
+        this.playCounter = playCounter;
+    }
 
     /** 只给直接 new 的单测用（不经 Spring）：并发/每日配额默认不限制。 */
     public UsageService(JdbcTemplate jdbc, long defaultStorageQuotaBytes) {
@@ -77,8 +84,14 @@ public class UsageService {
         }
     }
 
+    /**
+     * 开播记一次 play_requests。plan/capacity：配了 {@link PlayCounter}（Redis）就只在那里累加，由 {@link PlayUsageFlusher}
+     * 定时写回（用量展示最多晚一个写回周期）；没配或 Redis 不可用时照旧直接写库。基线见 README「单机基线」：
+     * 直接写库时同一租户当天那一行的行锁让开播串行在约 200 QPS。
+     */
     public void addPlay(long tenantId) {
         String day = LocalDate.now().toString();
+        if (playCounter != null && playCounter.increment(tenantId, day)) return;
         int updated = jdbc.update("UPDATE vod_usage_daily SET play_requests = play_requests + 1 WHERE tenant_id = ? AND usage_day = ?",
                 tenantId, day);
         if (updated == 0) {
