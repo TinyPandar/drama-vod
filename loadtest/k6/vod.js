@@ -56,6 +56,16 @@ const run = {
     const r = http.get(`${BASE}/api/v1/assets/${id}`, { headers: { 'X-Api-Key': KEY }, tags: { name: 'asset-get' } });
     check(r, { '200': (x) => x.status === 200 });
   },
+  // 诊断：只过 ApiKeyFilter（查 Key 表 + 一次限流），控制器只返回配置，不再读库
+  auth_only() {
+    const r = http.get(`${BASE}/api/v1/uploads/config`, { headers: { 'X-Api-Key': KEY }, tags: { name: 'auth-only' } });
+    check(r, { '200': (x) => x.status === 200 });
+  },
+  // 诊断：不过鉴权、不读库，量 vod-api（Tomcat + Spring）本身的上限
+  healthz() {
+    const r = http.get(`${BASE}/api/v1/healthz`, { tags: { name: 'healthz' } });
+    check(r, { '200': (x) => x.status === 200 });
+  },
   hls_hit() {
     const u = pick(hls);
     const r = http.get(BASE + u, { tags: { name: u.endsWith('.m3u8') ? 'playlist' : 'segment' } });

@@ -98,6 +98,12 @@ vod:
     seed-password: ${VOD_ADMIN_PASSWORD:}
     # 新建/轮换 API Key 的最长有效期（秒）；0 表示允许不过期。
     max-key-ttl-seconds: ${VOD_ADMIN_MAX_KEY_TTL_SECONDS:0}
+  # plan/capacity：租户 API Key 的进程内缓存（vod.auth.ApiKeyCache）。key-cache-ttl-ms 就是「撤销 Key / 停用租户后，
+  # 别的 vod-api 实例最多多久才生效」的上限；本实例经管理接口操作时提交后立即生效；Key 到期（expires_at）精确生效。
+  # 0 关闭缓存（每个请求查库）。默认值只是开发默认，不是基准或承诺。
+  auth:
+    key-cache-ttl-ms: ${VOD_AUTH_KEY_CACHE_TTL_MS:5000}
+    key-cache-max-entries: ${VOD_AUTH_KEY_CACHE_MAX_ENTRIES:10000}
   ratelimit:
     enabled: ${VOD_RATELIMIT_ENABLED:true}
     # 配了就用 Redis 计数（多实例共享）；为空用进程内存桶，只对单实例有效。

@@ -45,6 +45,9 @@ vod:
     login:
       rate-per-second: 1000
       burst: 100000
+  auth:
+    # 现有用例里有「直接改库后马上期望 401」的写法：默认关掉 Key 缓存保持原语义；缓存行为由 vod.auth.ApiKeyCache*Test 覆盖。
+    key-cache-ttl-ms: 0
   usage:
     # 测试默认不用 Redis：开播直接写库；写回逻辑由 PlayUsageFlusherTest 用内存计数器直接测。
     play-counter:
