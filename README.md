@@ -150,6 +150,50 @@ loadtest/run.sh transcode 8 30          # 一批 8 个 30 秒片源，上传到 
 4. **分片命中路径没测到 nginx 的上限**：约 8.7k~9.1k QPS 时 nginx 只用约 1.5 核，k6 自己瞬时峰值约 4.5 核，加上被测栈，8 个逻辑核已接近用满。这只能说明「命中路径在这台机器上至少有约 9k QPS」，上限受压测机限制；「接收约 40 Gbit/s」是 Docker 虚拟机内的回环流量，不代表带宽。
 5. **转码**：1 个 worker 的 ffmpeg 不限线程，平均已用约 4 核（8 个逻辑核的一半），所以同机加副本的收益会很快见顶，留到第 4 步实测。
 
+#### 修瓶颈（第 2 步，2026-11-24 22:30–23:35）
+
+三项都经 Frank 确认后实施；每项单独生效、单独测，条件同基线（同一台机器、同一份数据、`loadtest/baseline.sh` 同样的预热与时长）。
+
+**② nginx → vod-api 连接复用**（`64144e0`）：`/api/v1/`、`/keys/v1/`、`/api/v1/qoe` 改走 `upstream vod_api_backend { zone; server vod-api:8001 resolve; keepalive 64; keepalive_timeout 15s; }`。`resolve` 保留了原来变量写法的目的（vod-api 换 IP 后 10 秒内跟上），多实例时轮询。先只重启 nginx、vod-api 不变，测：
+
+| 经 nginx 的租户 API `tenant_get` | 改前 | 改后 |
+|---|---|---|
+| 并发 16 | 1312.4 QPS，64.15% 502 | 2395.2 QPS，0% |
+| 并发 64 | 1360.1 QPS，65.45% 502 | 2431.2 QPS，0%，P99 68.7 ms |
+| nginx 平均核数 | 4.48 / 4.64 | 0.45 / 0.50 |
+| `Address not available` | 40 分钟 104010 条 | 0 条 |
+
+同时测的 `play_core` 没有变化（203.5 / 202.1 QPS）：它还卡在第 1 条。
+
+**① 开播用量 Redis 累加 + 定时写回**（`b36ea05`）：`UsageService.addPlay` 改为 Redis `HINCRBY`（`vod:usage:play:live:{day}`），`PlayUsageFlusher` 每 `VOD_USAGE_PLAY_FLUSH_INTERVAL_MS`（默认 10000）把它 `RENAME` 成快照，在一个事务里「`INSERT vod_usage_flush(batch_id)` 去重 + 累加 `vod_usage_daily`」，提交后删快照；Redis 没配或出错时照旧直接写库。`play_requests` 只用于控制台用量展示（「今日播放授权」），不参与配额；读到的值最多晚一个写回周期。在 ② 之上重建 vod-api 后测：
+
+| 场景 | 并发 | 改前 QPS / P50 | 改后 QPS / P50 | 改后主要 CPU（核） |
+|---|---|---|---|---|
+| Core 开播（经 nginx） | 16 | 201.3 / 76.9 ms | 2466.5 / 5.5 ms | vod-api 2.38，MySQL 0.95 |
+| 同上 | 64 | 205.4 / 308.3 ms | 3074.3 / 18.4 ms（P99 54.8） | vod-api 2.61，MySQL 1.12 |
+| Core 开播（直打 vod-api，诊断） | 16 / 64 | 202.4 / 167.4 | 2882.9 / 3833.1 | vod-api 2.57 / 3.10 |
+| Demo 开播 | 16 | 98.7 / 157.7 ms | 178.9 / 88.1 ms | **api 1.28**，vod-api 0.54 |
+| 同上 | 64 | 99.8 / 633.1 ms | 182.5 / 348.9 ms | **api 1.25** |
+
+Core 开播现在和只读租户 API（直打 2920 / 3088 QPS）同一量级，瓶颈回到 vod-api 自身 CPU 和 MySQL 读。Demo 开播涨到约 180 QPS 后不随并发增长，单进程的 Demo api 稳定在约 1.25 核，成了它的下一道墙（见 ③）。
+
+一致性核对（栈上，`GET /api/v1/usage`）：压测前 `play_requests` = 1208485；k6 32 并发 20 秒成功签出 47646 次（0 错误）；刚结束时读到 1251780（还有 4351 次在 Redis 里没写回），12 秒后读到 1256131，增量正好 47646。测试：`PlayUsageFlusherH2Test` 7 个、`PlayUsageFlusherMysqlTest` 8 个（真 MySQL 8.4，含两个实例同时写回同一快照只算一次）、`RedisPlayCounterTest` 3 个（真 Redis，8 线程 16000 次累加与另一实例不停快照并发，快照合计不丢不重）；`mvn test` 全部 183 个，0 失败 0 跳过。
+
+已知边界：Redis 自身重启且没开持久化时，还没写回的计数会丢（最多一个写回周期）；Compose 里的 Redis 目前没开 AOF。
+
+**③ Demo api 多副本**（`64144e0`）：`docker-compose.yml` 给 api 加 `deploy.replicas: ${API_REPLICAS:-1}`，nginx 的 `api_backend` 加 `zone` + `resolve`，每个副本都进轮询。`loadtest/scale_api.sh` 依次缩放到 1 / 2 / 4 个：
+
+| 场景 | 并发 | api × 1 | api × 2 | api × 4 |
+|---|---|---|---|---|
+| 冷缓存回源（3 轮，对象/秒） | 16 | 102.4 / 101.1 / 105.6 | 160.2 / 162.8 / 168.7 | 195.3 / 218.7 / 215.6 |
+| 同上 P95 ms | 16 | 334 / 348 / 316 | 273 / 272 / 215 | 211 / 197 / 171 |
+| 冷缓存回源 | 64 | 101.3 / 101.3 / 105.5 | 166.5 / 174.1 / **83.1** | 174.8 / 218.8 / 221.7 |
+| Demo 开播 QPS / P50 | 16 | 164.5 / 95.9 ms | 271.5 / 57.5 ms | 301.7 / 48.6 ms |
+| 同上 | 64 | 169.2 / 374.8 ms | 238.8 / 280.2 ms | 296.3 / 195.6 ms |
+| 每个 api 副本核数（冷缓存） | | 0.66 | 约 0.50 | 约 0.30 |
+
+负载在副本间是均匀的（每个副本核数几乎相同）。api × 2 并发 64 的第 3 轮只有 83.1 对象/秒，原因没查到，照实列出。api × 4 时每个副本只用约 0.3 核、MinIO 约 0.2 核，冷缓存吞吐不再按副本数线性增长，新的限制在哪里**没有定位**（候选：每轮只有 744 个对象、约 3.5 秒，启动开销占比大；nginx 把回源结果写进缓存卷的磁盘 I/O）。Demo 开播在 api × 4 时 vod-api 约 0.95 核、MySQL 约 0.6 核、每个 api 约 0.6 核，同样没有单一组件吃满；Demo 的 `db()` 每次查询都新建一条 MySQL 连接，是一个候选，但 Demo 是客户而不是 Core，本轮不改。
+
 为什么不用 `docker stats` 的 CPU 当结论：它是瞬时样本。RabbitMQ 空闲时 `docker stats` 能读到 141%，按 cgroup 累计算 20 秒平均只有 0.42 核，主要是每 5 秒一次、每次约 0.6 秒的 `rabbitmq-diagnostics ping` 健康检查。
 
 ## 路线 C：Demo 迁到视频云（`plan/demo-on-core`，从 `plan/asset-lifecycle` 叠出，2026-11-21 已合并到 `main`）

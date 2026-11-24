@@ -24,7 +24,7 @@ PY="${PYTHON:-python}"
 mkdir -p data/capacity/results
 
 new_run() {
-  RUN="data/capacity/results/$(date +%Y%m%d-%H%M%S)_$1"
+  RUN="data/capacity/results/$(date +%Y%m%d-%H%M%S)_$1${RUN_TAG:+_$RUN_TAG}"   # RUN_TAG：区分同场景的不同配置（如 api3）
   mkdir -p "$RUN"
   {
     echo "date: $(date -Iseconds)"
