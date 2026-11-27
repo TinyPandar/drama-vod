@@ -283,7 +283,7 @@ PASS stop: asset 54=READY, job 52 SUCCEEDED claim_version 1->3 attempts=1; lease
 | 3 | `WORKER_REPLICAS` 生效；停掉一个 worker，任务在宽限时间加少量余量内由别的 worker 完成；新场景通过；原有 6 个仍通过 | 做完 | 栈上 `WORKER_REPLICAS=3` 起 3 个；`fault_inject.py` 7/7（`stop`：6.2 秒被接手，租约 600 秒） |
 | 4 | vod-api 1 / 2 / 3 实例和 worker 不同组合的吞吐，增长停止的位置和原因 | 做完（单机） | 「横向扩展实测」：vod-api 在 1 个实例时就被宿主机 CPU 卡住（采样 92–96%）；worker 拐点 2–3 个副本；限流额度 3 实例共享（1697 ≈ 1698）。多机扩展**未验证**（约定只在开发机同机测） |
 | 5 | `docs/capacity.md`、`docs/design-qa.md` 写完 | 做完 | 见上 |
-| 6 | 现有检查不退步 | 第 6 步做 | 第 2、3 步过程中已跑：`mvn test` 202/202（0 跳过，MySQL 用例真跑）、`test_fencing_mysql.py` 34/34、`test_worker_reliability.py` 49/49、`test_worker_fencing.py` 7/7、`fault_inject.py` 7/7；`contract_check.py`、其余 `test_*.py`、Compose live 全部脚本在第 6 步统一回归 |
+| 6 | 现有检查不退步 | 除 2 个需要管理员账号的脚本外做完 | 见下方「回归（第 6 步）」 |
 
 **没测 / 没做的**（照实列出）：
 
@@ -292,6 +292,31 @@ PASS stop: asset 54=READY, job 52 SUCCEEDED claim_version 1->3 attempts=1; lease
 - vod-api / worker 跨机器的横向扩展线性度。
 - 冷缓存 4 个 api 副本后增长变缓、64 并发时 vod-api 多实例负载不均，两处原因没定位。
 - Key 撤销的 Compose 栈上计时没单独做（需要管理员口令登录；用 Spring 集成测试在 H2 / MySQL 上覆盖了同样的判定，见 `ApiKeyCache*Test`）。
+
+#### 回归（第 6 步，2026-11-27，代码提交 `96e028a`；之后的 `c19b960` 只改测试）
+
+全新的 Compose 栈：`COMPOSE_PROJECT_NAME=drama-vod-live`，`COMPOSE_FILE` 与 `compose-live.yml` 相同（base + platform-live + media-live + lifecycle-live），另叠一个不提交的本机端口覆盖（上传口 19000、Redis 16379、MinIO 控制台 19001，`PUBLIC_UPLOAD_ENDPOINT` 跟着改）；全新数据卷；`.env` 用仓库里已有的那份。不叠压测的限流额度。
+
+| 项 | 结果 | 说明 |
+|---|---|---|
+| `mvn test`（H2 + MySQL 8.4） | **202 / 202**，38 个测试类，0 跳过 | surefire 统计：`MysqlSemanticsTest` 5、`Phase5MysqlTest` 4、`Phase6MysqlTest` 4、`AssetLifecycleMysqlTest` 3、`PlayUsageFlusherMysqlTest` 8、`ApiKeyCacheMysqlTest` 7、`RedisPlayCounterTest` 3，全部真跑；MySQL 用一次性 `mysql:8.4` 容器，Redis 用栈里的 15 号库 |
+| `contract_check.py` + 全部 `scripts/test_*.py` | **13 / 13 个脚本通过**，输出里没有 `skipped=` | `test_api_playback` 15、`test_dlq` 6、`test_fencing_mysql` 34、`test_output_gc` 9、`test_poster` 16、`test_transcode_template` 3、`test_worker_fencing` 7、`test_worker_reliability` 49 个用例；`contract_check`、`test_bridge`、`test_hls_verify`、`test_playback_contract`、`test_vod_client` 为 ok。按 CI 的 python job 在 Python 3.12（worker 镜像）+ api / worker requirements + httpx 里跑。第一次跑 `test_playback_contract` 1 项失败：它写死了 `/keys/v1/` 里要有 `set $vod_upstream vod-api:8001;`，正是第 2 步 ② 换掉的写法；改为核对 `proxy_pass http://vod_api_backend;` 且该 upstream 指向 `vod-api:8001`、带 keepalive，其他条件不变（`c19b960`），重跑通过 |
+| 控制台 `npm ci && npm run build` | 不适用 | 本分支没有改 `console/` 和 `nginx/html/vod-console/`（`git diff 0f66e72 -- console nginx/html/vod-console` 为空） |
+| `e2e.py` | **47 / 47** | |
+| `playback_live.py` | **30 / 30** | |
+| `platform_live.py` | **没跑** | 需要管理员账号，仓库里的 `.env` 没有 `VOD_ADMIN_USERNAME` / `VOD_ADMIN_PASSWORD`，栈里没有管理员；是否往 `.env` 加，等 Frank 决定 |
+| `media_live.py` | **27 / 27** | |
+| `lifecycle_live.py` | **28 / 28** | |
+| `core_live.py` | **5 PASS，0 FAIL**，exit 0 | CI 用 host 网络的一次性 worker 容器；Docker Desktop 上 host 网络不通宿主机端口，改为 Compose 网络里的一次性 worker 容器，容器内用一个小 TCP 转发把 `localhost:19000` 接到 `nginx:9000`（预签名的 Host 头不变）；脚本与断言未改 |
+| `drama_vod_live.py` | **4 PASS，0 FAIL**，exit 0 | 同上 |
+| `browser_check.py` | 原脚本 exit 1；本地副本 exit 0，打印 `firstFrameMs=489`、播放到 10.7 秒 | 原脚本写死 Linux 的 `/tmp/cdp`、只等 10 秒，Windows 上 10 秒内连不上 Chrome 调试端口（`tabs` 未定义）。按已知坑用本地副本：只把 `--user-data-dir` 换成临时目录、等待改为 60 秒，其余逐字相同（脚本本身不做断言，只打印状态）。播放中出现过一次 hls.js `bufferSeekOverHole`，随后切到 360p 继续播放 |
+| `console_live.py` | **没跑** | 同 `platform_live.py`，需要管理员账号 |
+| `player_live.py` | **11 / 11** | 浏览器用本机 Chrome（`CHROME_BIN`） |
+| `fault_inject.py`（含新场景 `stop`） | **7 / 7** | 在这个回归栈上跑；`stop`：6.0 秒退出、被另一个 worker 接手，`claim_version` 1→3，`attempts`=1 |
+
+宿主机工具（不入库）：按 CI 装 `pymysql`、`boto3`、`playwright`（只用 Python 包，浏览器用本机 Chrome）；ffmpeg 用 PyPI 的 `imageio-ffmpeg` 带的 Windows 版（GitHub 在这台机器上连不上）。
+
+附带发现：`scripts/nginx_local_check.py`（不在 CI 列表里）在 nginx:1.27 容器里跑是 28 / 46，从 `main` 导出的同一脚本和模板在同一环境里也是 28 / 46、失败项相同，属于这个运行环境的问题，不是本分支引入的；本分支只把它替换 `server api:8000` 的写法适配到新的 `resolve` 参数。
 
 为什么不用 `docker stats` 的 CPU 当结论：它是瞬时样本。RabbitMQ 空闲时 `docker stats` 能读到 141%，按 cgroup 累计算 20 秒平均只有 0.42 核，主要是每 5 秒一次、每次约 0.6 秒的 `rabbitmq-diagnostics ping` 健康检查。
 
