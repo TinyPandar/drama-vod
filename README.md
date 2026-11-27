@@ -269,6 +269,30 @@ PASS stop: asset 54=READY, job 52 SUCCEEDED claim_version 1->3 attempts=1; lease
 
 吞吐最高的是 8 × 1（10.62 任务/分钟，比 1 × 0 高 31%），但单任务要 45 秒；拐点在 2–3 个副本：1 → 2 个 +17%，2 → 3 个 +6%，之后 +2%、+1%。原因：1 个 worker 不限线程时 ffmpeg 已用约 4.2 核；3 个副本以上 worker 合计稳定在约 5.6–5.8 核、被测栈约 6.1–6.2 核，加上 Docker 虚拟机开销，宿主机（4 核 8 线程，超线程的第二个线程收益有限）已经满载。每组只有 12 个任务、约 70 秒，最后一批任务时部分 worker 空闲，绝对数字偏保守。
 
+#### 文档（第 5 步）
+
+- [docs/capacity.md](docs/capacity.md)：实测底数 A1–A13（每个注明来源）、假设 H1–H8、公式，以及两组**示例**（1 万在线 / 每天 100 小时、10 万在线 / 每天 1000 小时，不是目标，目标没拍板）推算 vod-api 实例数、worker 核数、带宽、存储、MySQL QPS，每个数标「实测」或「推算」。
+- [docs/design-qa.md](docs/design-qa.md)：需求列的 8 个追问，每条指向代码、测试、故障注入场景或压测数据；没证据的标「设计上」或「未验证」。
+
+#### 对照「怎么算整体做完」
+
+| # | 条目 | 状态 | 证据 |
+|---|---|---|---|
+| 1 | 三条路径的压测脚本可重跑，基线数据和机器配置记下来 | 做完 | `loadtest/`（命令见本节「怎么跑」）；「单机基线」表；每次运行的 `env.txt` 记机器、Docker、k6 digest、提交号 |
+| 2 | 至少一项瓶颈有同条件前后对比；缓存类改动的失效延迟有测试覆盖 | 做完 | ① 开播用量 201 → 2467 QPS；② nginx 连接复用 64% 502 → 0%；③ api 多副本冷缓存约 103 → 210 对象/秒；④ Key 缓存 `auth_only` 6017 → 11811 QPS。失效延迟：`ApiKeyCache*Test`（H2 + MySQL）、`PlayUsageFlusher*Test`、`RedisPlayCounterTest`；栈上用量一致性核对 |
+| 3 | `WORKER_REPLICAS` 生效；停掉一个 worker，任务在宽限时间加少量余量内由别的 worker 完成；新场景通过；原有 6 个仍通过 | 做完 | 栈上 `WORKER_REPLICAS=3` 起 3 个；`fault_inject.py` 7/7（`stop`：6.2 秒被接手，租约 600 秒） |
+| 4 | vod-api 1 / 2 / 3 实例和 worker 不同组合的吞吐，增长停止的位置和原因 | 做完（单机） | 「横向扩展实测」：vod-api 在 1 个实例时就被宿主机 CPU 卡住（采样 92–96%）；worker 拐点 2–3 个副本；限流额度 3 实例共享（1697 ≈ 1698）。多机扩展**未验证**（约定只在开发机同机测） |
+| 5 | `docs/capacity.md`、`docs/design-qa.md` 写完 | 做完 | 见上 |
+| 6 | 现有检查不退步 | 第 6 步做 | 第 2、3 步过程中已跑：`mvn test` 202/202（0 跳过，MySQL 用例真跑）、`test_fencing_mysql.py` 34/34、`test_worker_reliability.py` 49/49、`test_worker_fencing.py` 7/7、`fault_inject.py` 7/7；`contract_check.py`、其余 `test_*.py`、Compose live 全部脚本在第 6 步统一回归 |
+
+**没测 / 没做的**（照实列出）：
+
+- 真实片源的转码吞吐（只用了 `testsrc2` 合成画面）；`/keys/v1/` 取 key 的吞吐；Demo 开播之外 Demo 自身的 MySQL 查询量。
+- nginx 命中路径的上限（同机 k6 先到顶）；真实网卡带宽。
+- vod-api / worker 跨机器的横向扩展线性度。
+- 冷缓存 4 个 api 副本后增长变缓、64 并发时 vod-api 多实例负载不均，两处原因没定位。
+- Key 撤销的 Compose 栈上计时没单独做（需要管理员口令登录；用 Spring 集成测试在 H2 / MySQL 上覆盖了同样的判定，见 `ApiKeyCache*Test`）。
+
 为什么不用 `docker stats` 的 CPU 当结论：它是瞬时样本。RabbitMQ 空闲时 `docker stats` 能读到 141%，按 cgroup 累计算 20 秒平均只有 0.42 核，主要是每 5 秒一次、每次约 0.6 秒的 `rabbitmq-diagnostics ping` 健康检查。
 
 ## 路线 C：Demo 迁到视频云（`plan/demo-on-core`，从 `plan/asset-lifecycle` 叠出，2026-11-21 已合并到 `main`）
