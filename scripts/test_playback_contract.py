@@ -101,8 +101,14 @@ FROZEN_KEYS = '''    location /keys/ {
     }'''
 check("legacy /keys/ location frozen", FROZEN_KEYS in TEMPLATE)
 keys_v1 = TEMPLATE.split("location /keys/v1/ {", 1)[1].split("\n    }\n", 1)[0]
+# plan/capacity：到 vod-api 的转发从 `set $vod_upstream vod-api:8001; proxy_pass http://$vod_upstream;`（每请求新建连接）
+# 改为带 keepalive 的 upstream vod_api_backend；这里仍然核对「转发到 vod-api」，只是看 upstream 里的 server。
+vod_upstream = re.search(r"upstream vod_api_backend \{(.*?)\n\}", TEMPLATE, re.S)
+check("vod_api_backend upstream points at vod-api:8001 with keepalive",
+      vod_upstream is not None and "server vod-api:8001 resolve;" in vod_upstream.group(1)
+      and "keepalive " in vod_upstream.group(1))
 check("/keys/v1/ goes to vod-api, not cached, not logged, rate-limited, no-store",
-      all(x in keys_v1 for x in ("access_log off;", "set $vod_upstream vod-api:8001;", "proxy_no_cache 1;", "limit_req zone=vod_keys",
+      all(x in keys_v1 for x in ("access_log off;", "proxy_pass http://vod_api_backend;", "proxy_no_cache 1;", "limit_req zone=vod_keys",
                                  'add_header Cache-Control "no-store, private" always;')))
 check("qoe location rate-limited", re.search(r"location = /api/v1/qoe \{.*?limit_req zone=vod_qoe", TEMPLATE, re.S) is not None)
 
