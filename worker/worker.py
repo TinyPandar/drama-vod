@@ -178,15 +178,15 @@ def run(cmd, timeout=None, stop=None, fail_code=TRANSCODE_FAILED):
         try:
             out, err = p.communicate(timeout=POLL_SEC)
             break
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as e:
             if stop is not None and stop.is_set():
                 p.kill()
                 p.communicate()
-                raise FenceLost(f"{cmd[0]} killed: fence lost")
+                raise FenceLost(f"{cmd[0]} killed: fence lost") from e
             if deadline is not None and time.monotonic() >= deadline:
                 p.kill()
                 p.communicate()
-                raise JobError(TIMEOUT, f"{cmd[0]} timed out after {timeout}s")
+                raise JobError(TIMEOUT, f"{cmd[0]} timed out after {timeout}s") from e
     if p.returncode != 0:
         raise JobError(fail_code, f"{cmd[0]} failed: {err[-800:]}")
     return out

@@ -490,7 +490,6 @@ def main():
         no_overflow = page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1")
         check("375 宽无横向溢出", no_overflow)
         page.get_by_role("button", name="打开导航", exact=True).click()
-        side = page.locator("#side")
         page.wait_for_timeout(300)
         opened = page.evaluate(
             "() => { const r = document.querySelector('#side').getBoundingClientRect(); return r.right > 100 }"

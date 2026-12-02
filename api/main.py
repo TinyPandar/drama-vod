@@ -103,12 +103,12 @@ def internal_origin(scope: str, asset_id: str, file_path: str, x_origin_secret: 
         raise HTTPException(403, "origin denied")
     try:
         key = object_key(scope, asset_id, file_path)
-    except ValueError:
-        raise HTTPException(404, "bad path")
+    except ValueError as e:
+        raise HTTPException(404, "bad path") from e
     try:
         obj = s3_internal.get_object(Bucket=HLS_BUCKET, Key=key)
-    except Exception:
-        raise HTTPException(404, "object not found")
+    except Exception as e:
+        raise HTTPException(404, "object not found") from e
     body = obj["Body"]
 
     def chunks():
@@ -970,8 +970,8 @@ def _s3_text(key: str) -> str:
             return body.read().decode("utf-8", "replace")
         finally:
             body.close()
-    except Exception:
-        raise HTTPException(404, "playlist not found")
+    except Exception as e:
+        raise HTTPException(404, "playlist not found") from e
 
 
 def _rewrite_master(text: str, asset_id: int, token: str) -> str:
