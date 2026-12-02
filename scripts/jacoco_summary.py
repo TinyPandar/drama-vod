@@ -51,6 +51,10 @@ def main():
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write("```\n" + text + "\n```\n")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # 总数再出一条 notice 注解：注解在运行页上直接可见，也能不登录从 check-runs 接口读到
+        totals = "，".join(f"{k} {pct(*total.get(k, (0, 0))).strip()}" for k in ("LINE", "BRANCH", "METHOD"))
+        print(f"::notice title=JaCoCo（只报告）::{totals}")
     return 0
 
 
