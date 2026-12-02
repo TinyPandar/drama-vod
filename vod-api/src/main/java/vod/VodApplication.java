@@ -12,11 +12,4 @@ public class VodApplication {
     public static void main(String[] args) {
         SpringApplication.run(VodApplication.class, args);
     }
-
-    // 反向验证门禁用，随后撤销：Spotless 应报排版，SpotBugs 应报 RV_RETURN_VALUE_IGNORED
-    static int qualityGateProbeFormat( ) {return 1;}
-
-    static void qualityGateProbeBug(String s) {
-        s.trim();
-    }
 }
