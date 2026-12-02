@@ -3,7 +3,14 @@
 浏览器默认 google-chrome；别的路径用环境变量 CHROME_BIN 指定（如 Playwright 下载的 Chrome for Testing）。
 """
 
-import json, os, subprocess, sys, time, urllib.request, websocket
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+import websocket
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8080/?ep=1&uid=7"
 p = subprocess.Popen(

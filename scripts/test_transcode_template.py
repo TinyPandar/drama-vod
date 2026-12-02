@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Phase 5：Worker 按 job_id 读模板（worker/transcode_template.py）。不需要数据库，用假 cursor。"""
 
-import os, sys, unittest
+import os
+import sys
+import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "worker"))
 import transcode_template as tt  # noqa: E402

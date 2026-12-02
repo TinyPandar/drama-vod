@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """不需要 Docker。检查核心任务和旧任务不会写到同一个对象前缀。"""
 
-import os, sys
+import os
+import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "worker"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
-from job_route import accepts, origin_of, job_table, hls_prefix, updates_episode, is_generation_prefix
+from job_route import accepts, hls_prefix, is_generation_prefix, job_table, origin_of, updates_episode
 from origin_path import object_key
 
 

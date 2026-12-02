@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Phase 0 契约检查。不启动 Docker。只核对仓库里的 schema 和发布代码没有分叉。"""
 
-import json, pathlib, re, sys
+import json
+import pathlib
+import re
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "docs" / "contracts" / "transcode-message.v1.schema.json"

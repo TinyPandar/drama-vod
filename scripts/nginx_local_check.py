@@ -8,8 +8,21 @@
   python3 scripts/nginx_local_check.py [--nginx /opt/homebrew/bin/nginx]
 """
 
-import argparse, base64, hashlib, http.server, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
-import urllib.error, urllib.request
+import argparse
+import base64
+import hashlib
+import http.server
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SECRET = "local-check-hls-secret-0123456789abcdef"

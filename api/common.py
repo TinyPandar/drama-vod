@@ -1,8 +1,14 @@
 """api 和 worker 共用的连接与队列拓扑（worker 目录里有同一份拷贝）。"""
 
-import json, logging, os, sys, time
+import json
+import os
+import sys
+import time
 
-import boto3, pika, pymysql, redis
+import boto3
+import pika
+import pymysql
+import redis
 from botocore.config import Config
 
 ENV = os.environ.get

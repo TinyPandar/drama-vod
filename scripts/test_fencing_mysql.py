@@ -9,7 +9,13 @@
 可选：FENCE_TEST_DB=库名，FENCE_TEST_KEEP=1 保留库便于排查。需要 PyMySQL。
 """
 
-import glob, os, re, sys, threading, time, unittest
+import glob
+import os
+import re
+import sys
+import threading
+import time
+import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")

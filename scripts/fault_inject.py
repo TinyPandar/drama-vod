@@ -13,7 +13,17 @@
 超时都是脚本参数；只报告真实跑出的结果，不做性能结论。
 """
 
-import argparse, json, os, pathlib, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 

@@ -12,7 +12,10 @@ compose 下在 worker 镜像里跑（镜像里有 /app/common.py 和依赖）：
   docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" worker python /scripts/dlq.py list
 """
 
-import argparse, json, os, sys
+import argparse
+import json
+import os
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "worker"), "/app"]

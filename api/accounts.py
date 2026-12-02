@@ -5,7 +5,13 @@
 它只是 Demo 业务的登录态，和 Core 的播放 token（vpt1.）、旧 Demo 的播放 token 都不通用。
 """
 
-import base64, hashlib, hmac, json, os, re, time
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
 
 PREFIX = "dsess1."
 ITERATIONS = 200_000

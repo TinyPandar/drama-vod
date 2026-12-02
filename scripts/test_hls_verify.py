@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """不需要 Docker。检查 HLS 产物校验会拒绝半成品。"""
 
-import os, sys, tempfile
+import os
+import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "worker"))
 from hls_verify import local_manifest, verify_hls, verify_remote

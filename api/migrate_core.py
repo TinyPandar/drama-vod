@@ -11,7 +11,8 @@
 可以重复运行：已迁过或正在迁的集会跳过。旧原片和旧 HLS 产物不删除。
 """
 
-import argparse, sys
+import argparse
+import sys
 from urllib.parse import unquote, urlparse
 
 import main

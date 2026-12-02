@@ -5,7 +5,12 @@
 - 带 gen 的 /hls/v1/ location 在不带 gen 的那条之前，缓存键含 gen；
 - 旧 Demo 的 /hls/ location（签名、缓存键、回源）与 /keys/ 原样未动。"""
 
-import base64, hashlib, json, os, re, sys
+import base64
+import hashlib
+import json
+import os
+import re
+import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 TEMPLATE = open(os.path.join(ROOT, "nginx", "templates", "default.conf.template"), encoding="utf-8").read()

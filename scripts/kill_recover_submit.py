@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """提交一个转码任务后立刻退出，供外面杀掉 worker 再观察恢复。"""
 
-import json, subprocess, urllib.request
+import json
+import subprocess
+import urllib.request
 
 BASE = "http://nginx:8080"
 

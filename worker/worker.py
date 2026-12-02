@@ -15,11 +15,22 @@
   次数用完 FAILED + 死信；围栏丢了（租约被接手、任务被取消）则杀掉 ffmpeg、什么都不写、直接丢弃
 """
 
-import json, mimetypes, os, shutil, signal, socket, subprocess, threading, time
+import json
+import mimetypes
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import threading
+import time
 
 import pika
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
+import output_gc
+import output_prefix
+import transcode_template
 from common import (
     HLS_BUCKET,
     Q_DLQ,
@@ -34,11 +45,10 @@ from common import (
     transcode_message,
     wait_for,
 )
-import output_gc, output_prefix, transcode_template
 from fencing import apply_failure, claim, commit_success, due_jobs, mark_transcoding, record_failure, release_lease
 from fencing import renew_lease as renew_lease_sql
 from hls_verify import local_manifest, verify_hls, verify_remote
-from job_route import accepts, hls_prefix, job_table, origin_of, updates_episode
+from job_route import accepts, hls_prefix, job_table, origin_of
 from key_provider import PlaintextKeyStore, key_uri
 from retry_policy import (
     INPUT_INVALID,

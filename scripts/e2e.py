@@ -11,7 +11,18 @@ Core 转码完成后 Demo 对账把每集切到 Core 资产 → 观众注册 / �
 播放计数回刷。路线 C 之前的版本验的是旧链路（/hls/、/keys/{id}），旧链路已停用，见 git 历史。
 """
 
-import argparse, json, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default="http://localhost:8080")

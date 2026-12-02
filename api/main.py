@@ -26,19 +26,25 @@
 旧的 /keys/{id}、/api/playback/{asset}/…、/hls/ 只为切换前已经发出的旧地址保留，新的播放不再产生它们。
 """
 
-import base64, hashlib, hmac, json, os, re, threading, time
+import base64
+import hashlib
+import hmac
+import json
+import re
+import threading
+import time
 from urllib.parse import quote
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from origin_path import object_key
-import accounts
-import secret_guard
-import vod_client
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel
 
+import accounts
+import secret_guard
+import vod_client
 from common import ENV, HLS_BUCKET, SOURCE_BUCKET, db, log, rds, s3, wait_for
+from origin_path import object_key
 
 VOD_ENV = ENV("VOD_ENV", "dev")
 MIN_SECRET_LENGTH = int(ENV("VOD_MIN_SECRET_LENGTH") or 32)

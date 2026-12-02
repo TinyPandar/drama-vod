@@ -2,7 +2,9 @@
 """不需要 Docker。FastAPI 侧的 Phase 4 改动：回源密钥常量时间比较、启动密钥检查、vod-play 走 Core token、
 旧 /keys/{id} 不接受 Core token。需要 Python 3.10+ 和 api/requirements.txt 里的包（没有 fastapi/httpx 时跳过）。"""
 
-import os, sys, unittest
+import os
+import sys
+import unittest
 
 if sys.version_info < (3, 10):
     raise SystemExit("test_api_playback.py needs Python 3.10+")
@@ -12,6 +14,7 @@ import secret_guard  # noqa: E402
 
 try:
     from fastapi.testclient import TestClient
+
     import main  # 只建客户端，不连网络；TestClient 不用 with，不跑 startup
 except ImportError as e:  # pragma: no cover
     TestClient = main = None

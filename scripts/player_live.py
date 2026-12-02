@@ -8,7 +8,16 @@
 页头余额变化 → 加密集真的在播（hls.js 带 Authorization 取 /keys/v1/）→ 退出后再看付费集又要求登录；全程无脚本错误。
 """
 
-import json, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
 
 from playwright.sync_api import sync_playwright
 

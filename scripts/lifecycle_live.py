@@ -11,7 +11,17 @@
 存储侧检查在 api 容器里用 boto3 列对象（与 media_live.py 相同做法）。只报告真实跑出的结果。
 """
 
-import json, os, pathlib, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 

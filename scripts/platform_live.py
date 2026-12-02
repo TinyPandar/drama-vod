@@ -15,8 +15,20 @@ SSRF 地址登记被拒；上传 → READY → 收到签名正确的 transcode.s
 只报告真实跑出的结果，不做性能结论。
 """
 
-import base64, hashlib, hmac, json, os, pathlib, socket, subprocess, sys, tempfile, threading, time
-import urllib.error, urllib.request, uuid
+import base64
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]

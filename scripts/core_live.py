@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """实机验证核心 /api/v1：预签名上传、转码、签名播放、租户隔离、过期租约恢复。"""
 
-import hashlib, json, os, subprocess, time, urllib.error, urllib.request
+import hashlib
+import json
+import os
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
 import pymysql
 
 BASE = "http://nginx:8080"

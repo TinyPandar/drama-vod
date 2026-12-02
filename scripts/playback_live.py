@@ -10,7 +10,18 @@
 QoE 上报 204 且指标出现在 vod-api 的 /actuator/prometheus。只报告真实跑出的结果，不做性能结论。
 """
 
-import hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 

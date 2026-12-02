@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """短剧 Demo 经视频云上传、转码、播放（vod-upload / vod-complete / vod-play 这组播放页在用的接口）。"""
 
-import json, subprocess, time, urllib.error, urllib.request
+import json
+import subprocess
+import time
+import urllib.error
+import urllib.request
 
 BASE = "http://nginx:8080"
 

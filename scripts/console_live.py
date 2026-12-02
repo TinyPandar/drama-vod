@@ -16,9 +16,19 @@
 只报告真实跑出的结果。
 """
 
-import argparse, os, pathlib, re, subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
+import argparse
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
 
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 

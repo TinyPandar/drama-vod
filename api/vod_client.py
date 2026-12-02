@@ -4,7 +4,11 @@
 调用方不会因为 Core 宕机抛出未处理异常变成 500。
 """
 
-import json, os, socket, urllib.error, urllib.request
+import json
+import os
+import socket
+import urllib.error
+import urllib.request
 
 BASE = os.environ.get("VOD_API_BASE", "http://vod-api:8001").rstrip("/")
 KEY = os.environ.get("VOD_API_KEY", "")

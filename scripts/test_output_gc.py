@@ -2,7 +2,9 @@
 """不需要 Docker/MySQL。Phase 4 输出前缀清理：只删过了宽限期的 GARBAGE 任务专属前缀，
 删前复核不是资产当前 hls_prefix；ACTIVE、固定前缀、旧 Demo 前缀永远不删。SQL 在 test_fencing_mysql.py 里用真实 MySQL 核对。"""
 
-import os, sys, unittest
+import os
+import sys
+import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "worker"))
 import output_gc  # noqa: E402

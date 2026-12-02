@@ -5,7 +5,12 @@ process() 的数据库/对象存储依赖都换成假的；SQL 本身在 scripts
 需要 Python 3.10+（worker/common.py 用了 `str | None`）；缺 worker/requirements.txt 里的包时用空壳模块代替。
 """
 
-import os, sys, threading, time, types, unittest
+import os
+import sys
+import threading
+import time
+import types
+import unittest
 
 if sys.version_info < (3, 10):
     raise SystemExit("test_worker_reliability.py needs Python 3.10+ (worker/common.py uses `str | None`)")

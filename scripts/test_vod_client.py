@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """短剧 Demo 调视频云时，不把解锁请求混进去；视频云连不上或超时按 502 返回，不抛异常。"""
 
-import os, socket, sys, threading
+import os
+import socket
+import sys
+import threading
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 import vod_client
