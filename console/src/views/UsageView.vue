@@ -4,7 +4,6 @@ import { bytes, tenantApi, type Usage } from "../api";
 import Icon from "../components/Icon.vue";
 import ListState from "../components/ListState.vue";
 import Notice from "../components/Notice.vue";
-import StatusBadge from "../components/StatusBadge.vue";
 import { useAction } from "../useAction";
 
 const usage = ref<Usage | null>(null);
