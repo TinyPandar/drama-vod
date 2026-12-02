@@ -135,7 +135,7 @@ Frank 说「还是全上」，指的是下面这组已经建议并确认的工�
      - 控制台：`npm ci`、`npm run build`（`vue-tsc --noEmit && vite build`）通过，`nginx/html/vod-console/` 与提交的产物一致；`npm run lint` 通过。
 4. **JaCoCo 本地和 CI 都产出、不按百分比失败**：pom 里没有 `check` 目标，`jacoco_summary.py` 只在报告缺失时返回 2。CI 每次运行都上传 artifact `vod-api-jacoco`（`c1f395b` 上 623102 字节），notice 注解为「LINE 84.5%，BRANCH 65.9%，METHOD 88.0%」。本机格式化后：指令 84.9%（16755/19724）、分支 66.0%（1308/1981）、方法 88.3%（538/609）、类 97.1%（99/102），这四项与格式化前完全相同；行从 84.9%（2606/3070）变成 84.7%（2868/3387），因为同样的代码被折成了更多行。本机和 CI 的环境不同（JetBrains Runtime / Windows 与 Temurin / Ubuntu），数字略有出入，这里不拿两边比。
 5. **`docs/decisions.md` 补本轮决策**：新增「2026-12-02 Frank 拍板静态质量检测的四个未定项」一条，上一条原文没改。
-6. **不把 Compose live / `browser_check` 算进验收**：本轮没改 `compose-live.yml` 和 `browser_check.py`。Compose live 工作流在本分支的推送上照常触发，结果不计入：需求提交 `b030c02` 上已经是 failure（本轮任何改动之前），之后几次有的 failure、有的因为新推送被 cancelled。
+6. **不把 Compose live / `browser_check` 算进验收**：本轮没改 `compose-live.yml`；`browser_check.py` 只做了 Ruff 排版，没修脚本逻辑。Compose live 工作流在本分支的推送上照常触发，结果不计入：需求提交 `b030c02` 上已经是 failure（本轮任何改动之前），之后几次有的 failure、有的因为新推送被 cancelled。
 
 #### 没跑的 / 不计入
 
