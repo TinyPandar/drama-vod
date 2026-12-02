@@ -1,0 +1,26 @@
+# plan/quality-ci：Ruff 的格式与 lint 配置。范围是 api/、worker/、scripts/，命令里显式给出这三个目录：
+#   ruff format --check api worker scripts
+#   ruff check api worker scripts
+# loadtest/ 不在本轮范围。版本固定在 requirements-lint.txt。
+target-version = "py312"   # 与 api/、worker/ 的 python:3.12-slim 镜像和 CI 一致
+line-length = 120
+# 同目录模块（common、job_route 等）算第一方，import 排序时和第三方分开
+src = ["api", "worker", "scripts"]
+extend-exclude = ["loadtest"]
+
+[lint]
+# 让 CI 失败的规则：语法与明显错误（E4/E7/E9）、pyflakes（F）、bugbear（B）、import 排序（I）。
+# Ruff 0.17 默认集里的其他规则在 CI 里只打印统计、不失败（见 README）。
+# 不选 E501（行宽交给 ruff format）和 RUF001/002/003（注释和字符串里的中文全角标点）。
+select = ["E4", "E7", "E9", "F", "B", "I"]
+
+[lint.per-file-ignores]
+# baseline：2026-12-02 盘点时已有、逐条看过的存量；修掉后把对应条目删掉。
+# B023：循环里定义、当场调用的闭包（wait(lambda: …)、re.sub 回调、patched(db=lambda: …)），误报。
+# E741：变量名 l；E731：把 lambda 赋给变量。都在 Compose live 检查脚本里，不改。
+"scripts/e2e.py" = ["B023", "E741"]
+"scripts/nginx_local_check.py" = ["B023"]
+"scripts/test_worker_reliability.py" = ["B023"]
+"scripts/playback_live.py" = ["E741"]
+"scripts/lifecycle_live.py" = ["E731"]
+"scripts/platform_live.py" = ["E731"]

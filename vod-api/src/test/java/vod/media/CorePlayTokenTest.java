@@ -1,16 +1,15 @@
 package vod.media;
 
-import org.junit.jupiter.api.Test;
-
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import org.junit.jupiter.api.Test;
 
 class CorePlayTokenTest {
     private static final byte[] SECRET = "core-play-secret".getBytes(StandardCharsets.UTF_8);
@@ -34,14 +33,16 @@ class CorePlayTokenTest {
     void forgedSignatureAndTamperedPayloadAreRejected() {
         String token = CorePlayToken.issue(new CorePlayToken.Claims(3, 12, NOW + 60, null), SECRET);
         String sig = token.substring(token.lastIndexOf('.') + 1);
-        String forged = token.substring(0, token.lastIndexOf('.') + 1) + (sig.charAt(0) == 'A' ? 'B' : 'A') + sig.substring(1);
+        String forged =
+                token.substring(0, token.lastIndexOf('.') + 1) + (sig.charAt(0) == 'A' ? 'B' : 'A') + sig.substring(1);
         assertNull(CorePlayToken.verify(forged, SECRET, NOW, 0));
         // 改 asset：换 payload、保留原签名
-        String otherPayload = Base64.getUrlEncoder().withoutPadding()
+        String otherPayload = Base64.getUrlEncoder()
+                .withoutPadding()
                 .encodeToString("{\"t\":3,\"a\":13,\"exp\":1700000060}".getBytes(StandardCharsets.UTF_8));
         assertNull(CorePlayToken.verify("vpt1." + otherPayload + "." + sig, SECRET, NOW, 0));
         assertNull(CorePlayToken.verify(token.replace("vpt1.", "vpt2."), SECRET, NOW, 0));
-        for (String junk : new String[]{null, "", "vpt1.", "vpt1..", "vpt1.a.b.c", "vpt1.abc.!!!", "abc.def"}) {
+        for (String junk : new String[] {null, "", "vpt1.", "vpt1..", "vpt1.a.b.c", "vpt1.abc.!!!", "abc.def"}) {
             assertNull(CorePlayToken.verify(junk, SECRET, NOW, 0), String.valueOf(junk));
         }
     }
@@ -51,7 +52,7 @@ class CorePlayTokenTest {
         String token = CorePlayToken.issue(new CorePlayToken.Claims(3, 12, NOW, null), SECRET);
         assertNotNull(CorePlayToken.verify(token, SECRET, NOW, 0));
         assertNull(CorePlayToken.verify(token, SECRET, NOW + 1, 0));
-        assertNotNull(CorePlayToken.verify(token, SECRET, NOW + 300, 300));  // QoE 宽限期内
+        assertNotNull(CorePlayToken.verify(token, SECRET, NOW + 300, 300)); // QoE 宽限期内
         assertNull(CorePlayToken.verify(token, SECRET, NOW + 301, 300));
     }
 
@@ -73,7 +74,8 @@ class CorePlayTokenTest {
         assertFalse(CorePlayToken.validViewerId(""));
         assertFalse(CorePlayToken.validViewerId("a b"));
         assertFalse(CorePlayToken.validViewerId("x".repeat(65)));
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(
+                IllegalArgumentException.class,
                 () -> CorePlayToken.issue(new CorePlayToken.Claims(1, 2, 3, "bad id"), SECRET));
     }
 }

@@ -2,6 +2,7 @@ package vod.usage;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
+import java.sql.Timestamp;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
@@ -10,8 +11,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-
-import java.sql.Timestamp;
 
 /**
  * plan/capacity：把 {@link PlayCounter} 暂存的开播次数定时写回 vod_usage_daily.play_requests。
@@ -35,9 +34,14 @@ public class PlayUsageFlusher {
     private final long flushRetentionSeconds;
 
     /** flushRetentionSeconds：去重记录保留多久（远大于写回周期即可）。默认值只是开发默认。 */
-    public PlayUsageFlusher(PlayCounter counter, JdbcTemplate jdbc, PlatformTransactionManager txManager, MeterRegistry registry,
-                            @org.springframework.beans.factory.annotation.Value("${vod.usage.play-counter.flush-retention-seconds:86400}")
-                            long flushRetentionSeconds) {
+    public PlayUsageFlusher(
+            PlayCounter counter,
+            JdbcTemplate jdbc,
+            PlatformTransactionManager txManager,
+            MeterRegistry registry,
+            @org.springframework.beans.factory.annotation.Value(
+                            "${vod.usage.play-counter.flush-retention-seconds:86400}")
+                    long flushRetentionSeconds) {
         this.counter = counter;
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txManager);
@@ -45,7 +49,8 @@ public class PlayUsageFlusher {
         this.flushRetentionSeconds = Math.max(3600, flushRetentionSeconds);
     }
 
-    @Scheduled(fixedDelayString = "${vod.usage.play-counter.flush-interval-ms:10000}",
+    @Scheduled(
+            fixedDelayString = "${vod.usage.play-counter.flush-interval-ms:10000}",
             initialDelayString = "${vod.usage.play-counter.flush-interval-ms:10000}")
     public void scheduled() {
         try {
@@ -65,7 +70,8 @@ public class PlayUsageFlusher {
             applied += n == null ? 0 : n;
         }
         if (applied > 0) registry.counter("vod.usage.play.flushed").increment(applied);
-        jdbc.update("DELETE FROM vod_usage_flush WHERE applied_at < ?",
+        jdbc.update(
+                "DELETE FROM vod_usage_flush WHERE applied_at < ?",
                 new Timestamp(System.currentTimeMillis() - flushRetentionSeconds * 1000L));
         return applied;
     }
@@ -73,8 +79,10 @@ public class PlayUsageFlusher {
     /** 在事务里：登记快照 id，累加。已登记过返回 0。 */
     long apply(PlayCounter.Snapshot s) {
         try {
-            jdbc.update("INSERT INTO vod_usage_flush(batch_id, applied_at) VALUES (?, ?)",
-                    s.id(), new Timestamp(System.currentTimeMillis()));
+            jdbc.update(
+                    "INSERT INTO vod_usage_flush(batch_id, applied_at) VALUES (?, ?)",
+                    s.id(),
+                    new Timestamp(System.currentTimeMillis()));
         } catch (DuplicateKeyException already) {
             return 0;
         }
@@ -82,12 +90,18 @@ public class PlayUsageFlusher {
         for (var e : s.counts().entrySet()) {
             long n = e.getValue();
             if (n <= 0) continue;
-            int updated = jdbc.update("UPDATE vod_usage_daily SET play_requests = play_requests + ? WHERE tenant_id = ? AND usage_day = ?",
-                    n, e.getKey(), s.day());
+            int updated = jdbc.update(
+                    "UPDATE vod_usage_daily SET play_requests = play_requests + ? WHERE tenant_id = ? AND usage_day = ?",
+                    n,
+                    e.getKey(),
+                    s.day());
             if (updated == 0) {
                 // 同一天的行可能被并发的上传 / 转码记账刚插入：撞主键就整个事务失败，快照留到下一轮重试，不会多算
-                jdbc.update("INSERT INTO vod_usage_daily(tenant_id, usage_day, play_requests) VALUES (?,?,?)",
-                        e.getKey(), s.day(), n);
+                jdbc.update(
+                        "INSERT INTO vod_usage_daily(tenant_id, usage_day, play_requests) VALUES (?,?,?)",
+                        e.getKey(),
+                        s.day(),
+                        n);
             }
             total += n;
         }

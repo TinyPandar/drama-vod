@@ -1,12 +1,5 @@
 package vod.webhook;
 
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.stereotype.Service;
-import vod.tenant.TenantGuard;
-import vod.upload.UploadService;
-
 import java.net.InetAddress;
 import java.security.SecureRandom;
 import java.sql.PreparedStatement;
@@ -18,6 +11,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.stereotype.Service;
+import vod.tenant.TenantGuard;
+import vod.upload.UploadService;
 
 /**
  * 租户的 Webhook 端点：登记、列表、停用/启用，以及投递记录查询。签名密钥只在登记响应里出现一次，列表和投递记录都不返回。
@@ -59,9 +58,10 @@ public class WebhookService {
         out.put("delivered_at", iso(rs.getTimestamp("delivered_at")));
         return out;
     };
-    private static final String DELIVERY_SELECT = "SELECT d.id, d.tenant_id, d.endpoint_id, d.event_id, d.event_type, ev.job_id, "
-            + "d.status, d.attempts, d.response_code, d.last_error, d.next_attempt_at, d.created_at, d.delivered_at "
-            + "FROM vod_webhook_delivery d LEFT JOIN vod_webhook_event ev ON ev.id = d.event_id";
+    private static final String DELIVERY_SELECT =
+            "SELECT d.id, d.tenant_id, d.endpoint_id, d.event_id, d.event_type, ev.job_id, "
+                    + "d.status, d.attempts, d.response_code, d.last_error, d.next_attempt_at, d.created_at, d.delivered_at "
+                    + "FROM vod_webhook_delivery d LEFT JOIN vod_webhook_event ev ON ev.id = d.event_id";
 
     private final JdbcTemplate jdbc;
     private final WebhookTargetPolicy policy;
@@ -78,8 +78,12 @@ public class WebhookService {
         byte[] raw = new byte[24];
         RANDOM.nextBytes(raw);
         String secret = "whsec_" + HexFormat.of().formatHex(raw);
-        long id = insert("INSERT INTO vod_webhook_endpoint(tenant_id, url, secret, events) VALUES (?,?,?,?)",
-                tenantId, url.trim(), secret, normalized);
+        long id = insert(
+                "INSERT INTO vod_webhook_endpoint(tenant_id, url, secret, events) VALUES (?,?,?,?)",
+                tenantId,
+                url.trim(),
+                secret,
+                normalized);
         var out = new LinkedHashMap<String, Object>(endpoint(tenantId, id));
         // 签名密钥只在这一次响应里出现。
         out.put("secret", secret);
@@ -87,15 +91,21 @@ public class WebhookService {
     }
 
     public List<Map<String, Object>> list(long tenantId) {
-        return jdbc.query("SELECT id, url, events, status, created_at, disabled_at FROM vod_webhook_endpoint "
-                + "WHERE tenant_id = ? ORDER BY id DESC", ENDPOINT_ROW, tenantId);
+        return jdbc.query(
+                "SELECT id, url, events, status, created_at, disabled_at FROM vod_webhook_endpoint "
+                        + "WHERE tenant_id = ? ORDER BY id DESC",
+                ENDPOINT_ROW,
+                tenantId);
     }
 
     /** 停用：之后不再给它建投递，已排队的投递在发送前发现停用后标 SKIPPED。重复停用 200。 */
     public Map<String, Object> disable(long tenantId, long id) {
         endpoint(tenantId, id);
-        jdbc.update("UPDATE vod_webhook_endpoint SET status = 'DISABLED', disabled_at = CURRENT_TIMESTAMP "
-                + "WHERE id = ? AND tenant_id = ? AND status = 'ACTIVE'", id, tenantId);
+        jdbc.update(
+                "UPDATE vod_webhook_endpoint SET status = 'DISABLED', disabled_at = CURRENT_TIMESTAMP "
+                        + "WHERE id = ? AND tenant_id = ? AND status = 'ACTIVE'",
+                id,
+                tenantId);
         return endpoint(tenantId, id);
     }
 
@@ -103,8 +113,10 @@ public class WebhookService {
     public Map<String, Object> enable(long tenantId, long id) {
         var current = endpoint(tenantId, id);
         policy.resolve((String) current.get("url"));
-        jdbc.update("UPDATE vod_webhook_endpoint SET status = 'ACTIVE', disabled_at = NULL WHERE id = ? AND tenant_id = ?",
-                id, tenantId);
+        jdbc.update(
+                "UPDATE vod_webhook_endpoint SET status = 'ACTIVE', disabled_at = NULL WHERE id = ? AND tenant_id = ?",
+                id,
+                tenantId);
         return endpoint(tenantId, id);
     }
 
@@ -130,11 +142,13 @@ public class WebhookService {
     }
 
     private Map<String, Object> endpoint(long tenantId, long id) {
-        var rows = jdbc.query("SELECT id, tenant_id, url, events, status, created_at, disabled_at FROM vod_webhook_endpoint WHERE id = ?",
+        var rows = jdbc.query(
+                "SELECT id, tenant_id, url, events, status, created_at, disabled_at FROM vod_webhook_endpoint WHERE id = ?",
                 (rs, n) -> {
                     TenantGuard.requireVisible(tenantId, rs.getLong("tenant_id"));
                     return ENDPOINT_ROW.mapRow(rs, n);
-                }, id);
+                },
+                id);
         if (rows.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         return rows.get(0);
     }
@@ -173,11 +187,13 @@ public class WebhookService {
 
     private long insert(String sql, Object... args) {
         var keys = new GeneratedKeyHolder();
-        jdbc.update(con -> {
-            PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
-            for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
-            return ps;
-        }, keys);
+        jdbc.update(
+                con -> {
+                    PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+                    for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
+                    return ps;
+                },
+                keys);
         return UploadService.generatedId(keys);
     }
 
@@ -197,6 +213,7 @@ public class WebhookService {
 
     /** 只连 address（已检查过的 IP），用 target 里的主机名做 SNI / 证书校验 / Host 头。 */
     public interface WebhookPoster {
-        PostResult post(WebhookTargetPolicy.Target target, InetAddress address, String body, Map<String, String> headers);
+        PostResult post(
+                WebhookTargetPolicy.Target target, InetAddress address, String body, Map<String, String> headers);
     }
 }

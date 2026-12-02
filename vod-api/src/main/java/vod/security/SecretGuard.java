@@ -1,16 +1,15 @@
 package vod.security;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
-
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
 
 /**
  * 启动时检查 vod-api 用到的签名密钥：HLS_SECRET（播放地址签名，和 Nginx 共用）、VOD_PLAY_TOKEN_SECRET（Core 播放 token）、
@@ -36,16 +35,22 @@ public class SecretGuard {
     }
 
     @Autowired
-    public SecretGuard(@Value("${vod.env:dev}") String env,
-                       @Value("${vod.hls-secret:dev}") String hlsSecret,
-                       @Value("${vod.play-token-secret:}") String playTokenSecret,
-                       @Value("${vod.admin.jwt-secret:}") String adminJwtSecret,
-                       @Value("${vod.security.min-secret-length:32}") int minLength) {
+    public SecretGuard(
+            @Value("${vod.env:dev}") String env,
+            @Value("${vod.hls-secret:dev}") String hlsSecret,
+            @Value("${vod.play-token-secret:}") String playTokenSecret,
+            @Value("${vod.admin.jwt-secret:}") String adminJwtSecret,
+            @Value("${vod.security.min-secret-length:32}") int minLength) {
         this(env, hlsSecret, playTokenSecret, adminJwtSecret, minLength, true);
     }
 
-    private SecretGuard(String env, String hlsSecret, String playTokenSecret, String adminJwtSecret, int minLength,
-                        boolean checkAdmin) {
+    private SecretGuard(
+            String env,
+            String hlsSecret,
+            String playTokenSecret,
+            String adminJwtSecret,
+            int minLength,
+            boolean checkAdmin) {
         this.dev = isDev(env);
         List<String> weak = new ArrayList<>();
         if (weak(hlsSecret, minLength)) weak.add("HLS_SECRET");
@@ -70,16 +75,21 @@ public class SecretGuard {
     private static byte[] randomAdminSecret() {
         byte[] secret = new byte[32];
         new SecureRandom().nextBytes(secret);
-        log.warn("VOD_ADMIN_JWT_SECRET not set; generated a random one for this process (VOD_ENV=dev), admin tokens will not survive a restart");
+        log.warn(
+                "VOD_ADMIN_JWT_SECRET not set; generated a random one for this process (VOD_ENV=dev), admin tokens will not survive a restart");
         return secret;
     }
 
     public static boolean isDev(String env) {
-        return env == null || env.isBlank() || env.trim().toLowerCase(Locale.ROOT).equals("dev");
+        return env == null
+                || env.isBlank()
+                || env.trim().toLowerCase(Locale.ROOT).equals("dev");
     }
 
     static boolean weak(String value, int minLength) {
-        return value == null || value.isBlank() || value.trim().equalsIgnoreCase(DEV_FALLBACK)
+        return value == null
+                || value.isBlank()
+                || value.trim().equalsIgnoreCase(DEV_FALLBACK)
                 || value.length() < Math.max(1, minLength);
     }
 

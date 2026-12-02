@@ -10,7 +10,9 @@
 转码完成后由 api 的对账线程把这一集切到新的 Core 资产；切换前这一集仍按旧链路播放，不中断。
 可以重复运行：已迁过或正在迁的集会跳过。旧原片和旧 HLS 产物不删除。
 """
-import argparse, sys
+
+import argparse
+import sys
 from urllib.parse import unquote, urlparse
 
 import main
@@ -19,11 +21,13 @@ from common import SOURCE_BUCKET
 
 def candidates(conn):
     with conn.cursor() as c:
-        c.execute("SELECT e.id AS episode_id, e.is_paid, a.id AS legacy_asset_id, a.source_bucket, a.source_key "
-                  "FROM episode e JOIN video_asset a ON a.id = e.asset_id "
-                  "WHERE e.core_asset_id IS NULL AND a.status = 'READY' "
-                  "AND NOT EXISTS (SELECT 1 FROM episode_core_upload u WHERE u.episode_id = e.id "
-                  "AND u.status IN ('PENDING', 'SWITCHED')) ORDER BY e.id")
+        c.execute(
+            "SELECT e.id AS episode_id, e.is_paid, a.id AS legacy_asset_id, a.source_bucket, a.source_key "
+            "FROM episode e JOIN video_asset a ON a.id = e.asset_id "
+            "WHERE e.core_asset_id IS NULL AND a.status = 'READY' "
+            "AND NOT EXISTS (SELECT 1 FROM episode_core_upload u WHERE u.episode_id = e.id "
+            "AND u.status IN ('PENDING', 'SWITCHED')) ORDER BY e.id"
+        )
         return c.fetchall()
 
 
@@ -32,15 +36,19 @@ def object_key_of(put_url, bucket):
     path = unquote(urlparse(put_url).path).lstrip("/")
     if not path.startswith(bucket + "/"):
         raise ValueError(f"unexpected upload url path {path!r}")
-    return path[len(bucket) + 1:]
+    return path[len(bucket) + 1 :]
 
 
 def migrate_one(row):
     payload = main.open_core_upload(row["episode_id"], source="migrate")
     key = object_key_of(payload["put_url"], SOURCE_BUCKET)
-    main.s3_internal.copy_object(Bucket=SOURCE_BUCKET, Key=key,
-                                 CopySource={"Bucket": row["source_bucket"], "Key": row["source_key"]},
-                                 ContentType="video/mp4", MetadataDirective="REPLACE")
+    main.s3_internal.copy_object(
+        Bucket=SOURCE_BUCKET,
+        Key=key,
+        CopySource={"Bucket": row["source_bucket"], "Key": row["source_key"]},
+        ContentType="video/mp4",
+        MetadataDirective="REPLACE",
+    )
     done = main.complete_core_upload(main.core_upload(payload["asset_id"]), trace_id=f"migrate-ep-{row['episode_id']}")
     return payload["asset_id"], done.get("job_id")
 
@@ -58,7 +66,9 @@ def run(dry_run=False, out=print):
             continue
         try:
             core_asset, job = migrate_one(row)
-            out(f"  episode {row['episode_id']}: legacy asset {row['legacy_asset_id']} -> core asset {core_asset}, job {job}")
+            out(
+                f"  episode {row['episode_id']}: legacy asset {row['legacy_asset_id']} -> core asset {core_asset}, job {job}"
+            )
             ok += 1
         except Exception as e:  # 一集失败不影响其他集；再运行一次会重试（失败的 PENDING 上传会被对账线程标掉）
             out(f"  episode {row['episode_id']}: FAILED {getattr(e, 'detail', e)}")

@@ -1,6 +1,12 @@
 package vod.media;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
@@ -12,13 +18,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import vod.security.SecretGuard;
 import vod.storage.ObjectStorage;
-
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.Optional;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * 路线 C：给不能给分片和 key 请求加请求头的原生 HLS 播放器（iPhone / Safari）用的播放列表。
@@ -47,8 +46,12 @@ public class NativeHlsController {
     private final MeterRegistry registry;
     private final String bucket;
 
-    public NativeHlsController(JdbcTemplate jdbc, ObjectStorage storage, SecretGuard secrets, MeterRegistry registry,
-                               @Value("${vod.hls.bucket:vod-hls}") String bucket) {
+    public NativeHlsController(
+            JdbcTemplate jdbc,
+            ObjectStorage storage,
+            SecretGuard secrets,
+            MeterRegistry registry,
+            @Value("${vod.hls.bucket:vod-hls}") String bucket) {
         this.jdbc = jdbc;
         this.storage = storage;
         this.secrets = secrets;
@@ -62,7 +65,8 @@ public class NativeHlsController {
     }
 
     @GetMapping(PATH + "{assetId}/master.m3u8")
-    public ResponseEntity<String> master(@PathVariable long assetId, @RequestParam(value = "token", required = false) String token) {
+    public ResponseEntity<String> master(
+            @PathVariable long assetId, @RequestParam(value = "token", required = false) String token) {
         var ctx = authorize(assetId, token);
         if (ctx.isEmpty()) return deny();
         var text = storage.getText(bucket, ctx.get().prefix() + "master.m3u8", MAX_PLAYLIST_BYTES);
@@ -71,8 +75,13 @@ public class NativeHlsController {
         for (String line : text.get().split("\r?\n")) {
             Matcher m = VARIANT.matcher(line.strip());
             if (m.matches()) {
-                out.append(PATH).append(assetId).append("/media.m3u8?rendition=").append(m.group(1))
-                        .append("&token=").append(enc(token)).append('\n');
+                out.append(PATH)
+                        .append(assetId)
+                        .append("/media.m3u8?rendition=")
+                        .append(m.group(1))
+                        .append("&token=")
+                        .append(enc(token))
+                        .append('\n');
             } else {
                 out.append(line).append('\n');
             }
@@ -82,9 +91,10 @@ public class NativeHlsController {
     }
 
     @GetMapping(PATH + "{assetId}/media.m3u8")
-    public ResponseEntity<String> media(@PathVariable long assetId,
-                                        @RequestParam(value = "rendition", required = false) String rendition,
-                                        @RequestParam(value = "token", required = false) String token) {
+    public ResponseEntity<String> media(
+            @PathVariable long assetId,
+            @RequestParam(value = "rendition", required = false) String rendition,
+            @RequestParam(value = "token", required = false) String token) {
         if (rendition == null || !RENDITION.matcher(rendition).matches()) return notFound();
         var ctx = authorize(assetId, token);
         if (ctx.isEmpty()) return deny();
@@ -97,7 +107,11 @@ public class NativeHlsController {
             String s = line.strip();
             if (s.startsWith("#EXT-X-KEY")) {
                 Matcher m = KEY_URI.matcher(line);
-                out.append(m.find() ? line.substring(0, m.start()) + "URI=\"" + m.group(1) + q + "\"" + line.substring(m.end()) : line);
+                out.append(
+                        m.find()
+                                ? line.substring(0, m.start()) + "URI=\"" + m.group(1) + q + "\""
+                                        + line.substring(m.end())
+                                : line);
             } else if (!s.isEmpty() && !s.startsWith("#")) {
                 String name = s.contains("?") ? s.substring(0, s.indexOf('?')) : s;
                 name = name.substring(name.lastIndexOf('/') + 1);
@@ -114,35 +128,48 @@ public class NativeHlsController {
     private record Ctx(String prefix, String signedDir) {}
 
     private Optional<Ctx> authorize(long assetId, String token) {
-        var claims = token == null ? null
-                : CorePlayToken.verify(token.strip(), secrets.playTokenSecret(), Instant.now().getEpochSecond(), 0);
+        var claims = token == null
+                ? null
+                : CorePlayToken.verify(
+                        token.strip(), secrets.playTokenSecret(), Instant.now().getEpochSecond(), 0);
         if (claims == null || claims.assetId() != assetId) return Optional.empty();
-        var rows = jdbc.query("SELECT tenant_id, status, hls_prefix FROM vod_media_asset WHERE id = ?",
-                (rs, n) -> new Object[]{rs.getLong(1), rs.getString(2), rs.getString(3)}, assetId);
-        if (rows.isEmpty() || (Long) rows.get(0)[0] != claims.tenantId() || !"READY".equals(rows.get(0)[1])) return Optional.empty();
+        var rows = jdbc.query(
+                "SELECT tenant_id, status, hls_prefix FROM vod_media_asset WHERE id = ?",
+                (rs, n) -> new Object[] {rs.getLong(1), rs.getString(2), rs.getString(3)},
+                assetId);
+        if (rows.isEmpty() || (Long) rows.get(0)[0] != claims.tenantId() || !"READY".equals(rows.get(0)[1]))
+            return Optional.empty();
         String prefix = (String) rows.get(0)[2];
         if (prefix == null) return Optional.empty();
         String secret = secrets.hlsSecret();
         long exp = claims.exp();
         // 签名目录：与 PlaybackService.masterUrl 同一套（有 gen 签 gen 目录，Phase 4 之前的固定前缀签资产目录）。
         String dir = PlaybackService.generation(assetId, prefix)
-                .map(gen -> "/hls/v1/" + HlsSigner.v1GenSignature(exp, assetId, gen, secret) + "/" + exp + "/" + assetId + "/" + gen)
+                .map(gen -> "/hls/v1/" + HlsSigner.v1GenSignature(exp, assetId, gen, secret) + "/" + exp + "/" + assetId
+                        + "/" + gen)
                 .orElseGet(() -> "/hls/v1/" + HlsSigner.v1Signature(exp, assetId, secret) + "/" + exp + "/" + assetId);
         return Optional.of(new Ctx(prefix.endsWith("/") ? prefix : prefix + "/", dir));
     }
 
     private ResponseEntity<String> ok(String body) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(M3U8).body(body);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .contentType(M3U8)
+                .body(body);
     }
 
     private ResponseEntity<String> deny() {
         registry.counter("vod.native_hls", "result", "denied").increment();
-        return ResponseEntity.status(401).cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+        return ResponseEntity.status(401)
+                .cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"detail\":\"invalid or expired play token\"}");
     }
 
     private ResponseEntity<String> notFound() {
-        return ResponseEntity.status(404).cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+        return ResponseEntity.status(404)
+                .cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"detail\":\"playlist not found\"}");
     }
 

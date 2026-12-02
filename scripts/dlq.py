@@ -11,7 +11,11 @@
 compose 下在 worker 镜像里跑（镜像里有 /app/common.py 和依赖）：
   docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" worker python /scripts/dlq.py list
 """
-import argparse, json, os, sys
+
+import argparse
+import json
+import os
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "worker"), "/app"]
@@ -51,11 +55,16 @@ def job_state(c, msg):
     if not msg or msg.get("job_id") is None:
         return None
     if origin_of(msg) == "core":
-        c.execute("SELECT status, error_code, attempts, max_attempts, claim_version, last_error "
-                  "FROM vod_transcode_job WHERE id=%s", (msg["job_id"],))
+        c.execute(
+            "SELECT status, error_code, attempts, max_attempts, claim_version, last_error "
+            "FROM vod_transcode_job WHERE id=%s",
+            (msg["job_id"],),
+        )
     else:
-        c.execute("SELECT status, attempts, max_attempts, claim_version, last_error FROM transcode_job WHERE id=%s",
-                  (msg["job_id"],))
+        c.execute(
+            "SELECT status, attempts, max_attempts, claim_version, last_error FROM transcode_job WHERE id=%s",
+            (msg["job_id"],),
+        )
     return c.fetchone()
 
 
@@ -66,9 +75,13 @@ def list_dlq(ch, conn, queue, limit):
         with conn.cursor() as c:
             for _tag, body in msgs:
                 msg = parse(body)
-                rows.append({"message": msg if msg is not None else body[:200].decode("utf-8", "replace"),
-                             "origin": origin_of(msg) if msg else None,
-                             "db": job_state(c, msg)})
+                rows.append(
+                    {
+                        "message": msg if msg is not None else body[:200].decode("utf-8", "replace"),
+                        "origin": origin_of(msg) if msg else None,
+                        "db": job_state(c, msg),
+                    }
+                )
     finally:
         for tag, _ in msgs:  # 只看不丢：全部放回
             ch.basic_nack(tag, requeue=True)
@@ -80,8 +93,7 @@ def replay_job(conn, job_id, message_fn):
     conn.begin()
     try:
         with conn.cursor() as c:
-            c.execute("SELECT id, tenant_id, asset_id, status FROM vod_transcode_job WHERE id=%s FOR UPDATE",
-                      (job_id,))
+            c.execute("SELECT id, tenant_id, asset_id, status FROM vod_transcode_job WHERE id=%s FOR UPDATE", (job_id,))
             job = c.fetchone()
             if not job:
                 raise ReplayRefused(f"core job {job_id} not found")
@@ -92,15 +104,21 @@ def replay_job(conn, job_id, message_fn):
             asset = c.fetchone()
             if asset and asset["status"] == "DELETED":
                 raise ReplayRefused(f"core job {job_id}: asset {job['asset_id']} has been deleted")
-            c.execute("UPDATE vod_transcode_job SET status='PENDING', attempts=0, error_code=NULL, last_error=NULL, "
-                      "locked_until=NULL, worker_id=NULL, next_attempt_at=NULL, claim_version=claim_version+1, "
-                      "updated_at=CURRENT_TIMESTAMP WHERE id=%s AND status='FAILED'", (job_id,))
-            c.execute("UPDATE vod_media_asset SET status='UPLOADED' WHERE id=%s AND status <> 'READY'",
-                      (job["asset_id"],))
+            c.execute(
+                "UPDATE vod_transcode_job SET status='PENDING', attempts=0, error_code=NULL, last_error=NULL, "
+                "locked_until=NULL, worker_id=NULL, next_attempt_at=NULL, claim_version=claim_version+1, "
+                "updated_at=CURRENT_TIMESTAMP WHERE id=%s AND status='FAILED'",
+                (job_id,),
+            )
+            c.execute(
+                "UPDATE vod_media_asset SET status='UPLOADED' WHERE id=%s AND status <> 'READY'", (job["asset_id"],)
+            )
             body = message_fn(job["id"], job["asset_id"], None)
             body["origin"] = "core"
-            c.execute("INSERT INTO vod_outbox(tenant_id, event_type, payload, status) VALUES (%s,%s,%s,'PENDING')",
-                      (job["tenant_id"], "transcode.requested", json.dumps(body)))
+            c.execute(
+                "INSERT INTO vod_outbox(tenant_id, event_type, payload, status) VALUES (%s,%s,%s,'PENDING')",
+                (job["tenant_id"], "transcode.requested", json.dumps(body)),
+            )
             outbox_id = c.lastrowid
         conn.commit()
         return outbox_id

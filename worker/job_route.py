@@ -1,10 +1,12 @@
 """决定一条转码消息落在哪张表、产物写到哪个前缀。未知 origin 一律当旧链路，避免新字段把旧消息带偏。"""
+
 import re
 
 # Phase 4：Core 每次 claim 写到自己的前缀 assets/v1/{asset_id}/{job_id}-{claim_version}/。
 # gen 只含数字和一个 -，与 vod-api HlsSigner.validGeneration、Nginx location 正则一致。
 GEN_RE = re.compile(r"[0-9]+-[0-9]+")
 GEN_PREFIX_RE = re.compile(r"assets/v1/([0-9]+)/([0-9]+-[0-9]+)/")
+
 
 def origin_of(msg):
     if isinstance(msg, dict) and msg.get("origin") == "core":

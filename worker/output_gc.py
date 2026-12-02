@@ -11,6 +11,7 @@ Phase 4 之前的固定前缀 assets/v1/{id}/ 和旧 Demo 的 assets/{id}/ 没�
 宽限期要大于租约和播放 URL / token 的最长有效期：被替换的前缀上可能还有正在播放的人和 CDN 缓存。
 多个 Worker 同时清理是安全的：删除幂等，DELETED 带条件写。
 """
+
 from job_route import is_generation_prefix
 
 
@@ -25,19 +26,26 @@ def promote_stale_writing(c):
     claim_version 也会变；任务行不存在也不会再出现。所以 SELECT 之后不必锁任务行复核。
     UPDATE 带 status='WRITING' 条件，期间被成功事务激活或被取消改掉的行不会被覆盖。
     """
-    c.execute("SELECT p.id FROM vod_output_prefix p LEFT JOIN vod_transcode_job j ON j.id=p.job_id "
-              "WHERE p.status='WRITING' AND (j.id IS NULL OR j.claim_version<>p.claim_version OR j.status<>'RUNNING')")
+    c.execute(
+        "SELECT p.id FROM vod_output_prefix p LEFT JOIN vod_transcode_job j ON j.id=p.job_id "
+        "WHERE p.status='WRITING' AND (j.id IS NULL OR j.claim_version<>p.claim_version OR j.status<>'RUNNING')"
+    )
     changed = 0
     for row in list(c.fetchall()):
-        changed += c.execute("UPDATE vod_output_prefix SET status='GARBAGE', updated_at=CURRENT_TIMESTAMP "
-                             "WHERE id=%s AND status='WRITING'", (row["id"],))
+        changed += c.execute(
+            "UPDATE vod_output_prefix SET status='GARBAGE', updated_at=CURRENT_TIMESTAMP "
+            "WHERE id=%s AND status='WRITING'",
+            (row["id"],),
+        )
     return changed
 
 
 def due_garbage(c, grace_seconds, limit):
-    c.execute("SELECT id, asset_id, prefix FROM vod_output_prefix "
-              "WHERE status='GARBAGE' AND updated_at < NOW() - INTERVAL %s SECOND ORDER BY id LIMIT %s",
-              (int(grace_seconds), int(limit)))
+    c.execute(
+        "SELECT id, asset_id, prefix FROM vod_output_prefix "
+        "WHERE status='GARBAGE' AND updated_at < NOW() - INTERVAL %s SECOND ORDER BY id LIMIT %s",
+        (int(grace_seconds), int(limit)),
+    )
     return list(c.fetchall())
 
 
@@ -45,8 +53,11 @@ def still_deletable(c, row):
     """删前复核：仍是 GARBAGE，前缀属于这个资产的任务专属目录，且不是资产当前 hls_prefix。"""
     if not is_generation_prefix(row["prefix"], row["asset_id"]):
         return False
-    c.execute("SELECT p.status, a.hls_prefix FROM vod_output_prefix p "
-              "LEFT JOIN vod_media_asset a ON a.id=p.asset_id WHERE p.id=%s", (row["id"],))
+    c.execute(
+        "SELECT p.status, a.hls_prefix FROM vod_output_prefix p "
+        "LEFT JOIN vod_media_asset a ON a.id=p.asset_id WHERE p.id=%s",
+        (row["id"],),
+    )
     cur = c.fetchone()
     return bool(cur) and cur["status"] == "GARBAGE" and cur["hls_prefix"] != row["prefix"]
 
@@ -70,8 +81,10 @@ def delete_prefix(s3c, bucket, prefix, asset_id, batch):
 
 
 def mark_deleted(c, row_id):
-    c.execute("UPDATE vod_output_prefix SET status='DELETED', updated_at=CURRENT_TIMESTAMP "
-              "WHERE id=%s AND status='GARBAGE'", (row_id,))
+    c.execute(
+        "UPDATE vod_output_prefix SET status='DELETED', updated_at=CURRENT_TIMESTAMP WHERE id=%s AND status='GARBAGE'",
+        (row_id,),
+    )
 
 
 def gc_pass(c, s3c, bucket, grace_seconds, limit, batch, log=lambda *a, **k: None):

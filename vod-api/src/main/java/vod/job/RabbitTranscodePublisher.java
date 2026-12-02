@@ -3,11 +3,10 @@ package vod.job;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
+import java.nio.charset.StandardCharsets;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
-
-import java.nio.charset.StandardCharsets;
 
 @Component
 @Profile("!test")
@@ -39,7 +38,9 @@ public class RabbitTranscodePublisher implements TranscodePublisher, AutoCloseab
             try (Channel channel = connection.createChannel()) {
                 channel.confirmSelect();
                 channel.queueDeclare("transcode", true, false, false, null);
-                channel.basicPublish("", "transcode",
+                channel.basicPublish(
+                        "",
+                        "transcode",
                         new com.rabbitmq.client.AMQP.BasicProperties.Builder()
                                 .deliveryMode(2)
                                 .contentType("application/json")

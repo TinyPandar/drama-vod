@@ -2,6 +2,8 @@ package vod.admin;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -19,9 +21,6 @@ import vod.template.TemplateService;
 import vod.usage.UsageService;
 import vod.webhook.WebhookService;
 
-import java.io.IOException;
-import java.util.Map;
-
 /**
  * 管理端 API（Phase 5），全部在 /api/v1/admin/** 下，由 {@link AdminSecurityConfig} 要求管理端 JWT（登录除外）。
  * 这里拿到的身份不是租户身份：没有 {@link ApiKeyFilter#ATTR}，租户接口用它会 401。
@@ -37,10 +36,15 @@ public class AdminController {
     private final String clientIpHeader;
     private final int maxPageSize;
 
-    public AdminController(AdminAuthService auth, TenantAdminService tenants, TemplateService templates, UsageService usage,
-                           WebhookService webhooks, RateLimiter limiter,
-                           @Value("${vod.ratelimit.client-ip-header:X-Real-IP}") String clientIpHeader,
-                           @Value("${vod.api.page-size-max:100}") int maxPageSize) {
+    public AdminController(
+            AdminAuthService auth,
+            TenantAdminService tenants,
+            TemplateService templates,
+            UsageService usage,
+            WebhookService webhooks,
+            RateLimiter limiter,
+            @Value("${vod.ratelimit.client-ip-header:X-Real-IP}") String clientIpHeader,
+            @Value("${vod.api.page-size-max:100}") int maxPageSize) {
         this.auth = auth;
         this.tenants = tenants;
         this.templates = templates;
@@ -53,23 +57,32 @@ public class AdminController {
 
     /** 按客户端 IP 限流（vod.ratelimit.login.*），超限 429 + Retry-After。成功返回 token，no-store。 */
     @PostMapping("/api/v1/admin/login")
-    public ResponseEntity<Map<String, Object>> login(HttpServletRequest request, HttpServletResponse response,
-                                                     @RequestBody(required = false) Map<String, Object> body) throws IOException {
+    public ResponseEntity<Map<String, Object>> login(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            @RequestBody(required = false) Map<String, Object> body)
+            throws IOException {
         RateLimiter.Decision decision = limiter.tryAcquire("login", clientIp(request));
         if (!decision.allowed()) {
-            return ResponseEntity.status(429).header("Retry-After", Long.toString(decision.retryAfterSeconds()))
+            return ResponseEntity.status(429)
+                    .header("Retry-After", Long.toString(decision.retryAfterSeconds()))
                     .body(Map.of("detail", "rate limited", "code", "rate_limited"));
         }
         Object username = body == null ? null : body.get("username");
         Object password = body == null ? null : body.get("password");
-        if (!(username instanceof String u) || !(password instanceof String p)) throw new AdminAuthService.BadCredentials();
+        if (!(username instanceof String u) || !(password instanceof String p))
+            throw new AdminAuthService.BadCredentials();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(auth.login(u, p));
     }
 
     @GetMapping("/api/v1/admin/me")
     public Map<String, Object> me(HttpServletRequest request) {
         AdminJwt.Claims claims = (AdminJwt.Claims) request.getAttribute(AdminJwtFilter.ATTR);
-        return Map.of("username", claims.username(), "expires_at", java.time.Instant.ofEpochSecond(claims.expiresAt()).toString());
+        return Map.of(
+                "username",
+                claims.username(),
+                "expires_at",
+                java.time.Instant.ofEpochSecond(claims.expiresAt()).toString());
     }
 
     @GetMapping("/api/v1/admin/tenants")
@@ -100,7 +113,8 @@ public class AdminController {
 
     /** 明文 api_key 只在这一次响应里出现。 */
     @PostMapping("/api/v1/admin/tenants/{id}/keys")
-    public ResponseEntity<Map<String, Object>> createKey(@PathVariable long id, @RequestBody(required = false) Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> createKey(
+            @PathVariable long id, @RequestBody(required = false) Map<String, Object> body) {
         return ResponseEntity.status(201).cacheControl(CacheControl.noStore()).body(tenants.createKey(id, body));
     }
 
@@ -111,12 +125,14 @@ public class AdminController {
 
     /** body 可选 grace_seconds：旧 key 在宽限期内仍可用；0（默认）立即撤销。新明文只在这一次响应里出现。 */
     @PostMapping("/api/v1/admin/keys/{keyId}/rotate")
-    public ResponseEntity<Map<String, Object>> rotate(@PathVariable long keyId, @RequestBody(required = false) Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> rotate(
+            @PathVariable long keyId, @RequestBody(required = false) Map<String, Object> body) {
         return ResponseEntity.status(201).cacheControl(CacheControl.noStore()).body(tenants.rotateKey(keyId, body));
     }
 
     @GetMapping("/api/v1/admin/tenants/{id}/usage")
-    public Map<String, Object> usage(@PathVariable long id, @RequestParam(value = "days", required = false) Integer days) {
+    public Map<String, Object> usage(
+            @PathVariable long id, @RequestParam(value = "days", required = false) Integer days) {
         tenants.tenant(id);
         return usage.summary(id, days);
     }
@@ -127,7 +143,8 @@ public class AdminController {
     }
 
     @PostMapping("/api/v1/admin/tenants/{id}/templates")
-    public ResponseEntity<Map<String, Object>> createTemplate(@PathVariable long id, @RequestBody Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> createTemplate(
+            @PathVariable long id, @RequestBody Map<String, Object> body) {
         tenants.tenant(id);
         return ResponseEntity.status(201).body(templates.create(id, body));
     }
@@ -140,10 +157,11 @@ public class AdminController {
 
     /** 投递记录（可按租户、端点、任务过滤），不含签名密钥。 */
     @GetMapping("/api/v1/admin/webhook-deliveries")
-    public Map<String, Object> deliveries(@RequestParam(value = "tenant_id", required = false) Long tenantId,
-                                          @RequestParam(value = "endpoint_id", required = false) Long endpointId,
-                                          @RequestParam(value = "job_id", required = false) Long jobId,
-                                          @RequestParam(value = "limit", required = false) Integer limit) {
+    public Map<String, Object> deliveries(
+            @RequestParam(value = "tenant_id", required = false) Long tenantId,
+            @RequestParam(value = "endpoint_id", required = false) Long endpointId,
+            @RequestParam(value = "job_id", required = false) Long jobId,
+            @RequestParam(value = "limit", required = false) Integer limit) {
         int size = limit == null ? 50 : Math.min(Math.max(1, limit), maxPageSize);
         return Map.of("deliveries", webhooks.deliveries(tenantId, endpointId, jobId, size));
     }

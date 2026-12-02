@@ -24,8 +24,12 @@ import vod.security.SecretGuard;
 @EnableWebSecurity
 public class AdminSecurityConfig {
     @Bean
-    SecurityFilterChain adminChain(HttpSecurity http, SecretGuard secrets, JdbcTemplate jdbc,
-                                   @Value("${vod.admin.jwt-leeway-seconds:30}") long leewaySeconds) throws Exception {
+    SecurityFilterChain adminChain(
+            HttpSecurity http,
+            SecretGuard secrets,
+            JdbcTemplate jdbc,
+            @Value("${vod.admin.jwt-leeway-seconds:30}") long leewaySeconds)
+            throws Exception {
         http.securityMatcher("/api/v1/admin/**", "/api/v1/admin")
                 .csrf(c -> c.disable())
                 .httpBasic(b -> b.disable())
@@ -33,13 +37,14 @@ public class AdminSecurityConfig {
                 .logout(l -> l.disable())
                 .requestCache(r -> r.disable())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .exceptionHandling(e -> e
-                        .authenticationEntryPoint((req, res, ex) -> json(res, 401, "unauthorized"))
+                .exceptionHandling(e -> e.authenticationEntryPoint((req, res, ex) -> json(res, 401, "unauthorized"))
                         .accessDeniedHandler((req, res, ex) -> json(res, 403, "forbidden")))
-                .authorizeHttpRequests(a -> a
-                        .requestMatchers(HttpMethod.POST, "/api/v1/admin/login").permitAll()
-                        .anyRequest().hasRole("ADMIN"))
-                .addFilterBefore(new AdminJwtFilter(secrets, jdbc, leewaySeconds), UsernamePasswordAuthenticationFilter.class);
+                .authorizeHttpRequests(a -> a.requestMatchers(HttpMethod.POST, "/api/v1/admin/login")
+                        .permitAll()
+                        .anyRequest()
+                        .hasRole("ADMIN"))
+                .addFilterBefore(
+                        new AdminJwtFilter(secrets, jdbc, leewaySeconds), UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 
@@ -48,7 +53,8 @@ public class AdminSecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
-    private static void json(jakarta.servlet.http.HttpServletResponse res, int status, String detail) throws java.io.IOException {
+    private static void json(jakarta.servlet.http.HttpServletResponse res, int status, String detail)
+            throws java.io.IOException {
         res.setStatus(status);
         res.setContentType("application/json");
         res.getWriter().write("{\"detail\":\"" + detail + "\"}");

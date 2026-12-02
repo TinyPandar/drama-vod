@@ -1,9 +1,5 @@
 package vod.webhook;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
-import vod.security.SecretGuard;
-
 import java.net.InetAddress;
 import java.net.URI;
 import java.util.Arrays;
@@ -11,6 +7,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import vod.security.SecretGuard;
 
 /**
  * 登记和每次投递共用的目标检查：URL 形状 → 解析一次 → 所有地址都必须是公网。返回的 {@link Target} 带着这次检查过的地址，
@@ -26,14 +25,19 @@ public class WebhookTargetPolicy {
     private final boolean allowHttp;
     private final Set<String> devHosts;
 
-    public WebhookTargetPolicy(SecretGuard secrets, WebhookService.DnsLookup dns,
-                               @Value("${vod.webhook.dev-allow-http:false}") boolean allowHttp,
-                               @Value("${vod.webhook.dev-allow-private-hosts:}") String devHosts) {
+    public WebhookTargetPolicy(
+            SecretGuard secrets,
+            WebhookService.DnsLookup dns,
+            @Value("${vod.webhook.dev-allow-http:false}") boolean allowHttp,
+            @Value("${vod.webhook.dev-allow-private-hosts:}") String devHosts) {
         this.dns = dns;
         Set<String> hosts = Arrays.stream(devHosts == null ? new String[0] : devHosts.split(","))
-                .map(h -> h.trim().toLowerCase(Locale.ROOT)).filter(h -> !h.isEmpty()).collect(Collectors.toUnmodifiableSet());
+                .map(h -> h.trim().toLowerCase(Locale.ROOT))
+                .filter(h -> !h.isEmpty())
+                .collect(Collectors.toUnmodifiableSet());
         if (!secrets.dev() && (allowHttp || !hosts.isEmpty())) {
-            throw new IllegalStateException("vod.webhook.dev-allow-http / dev-allow-private-hosts are only allowed with VOD_ENV=dev");
+            throw new IllegalStateException(
+                    "vod.webhook.dev-allow-http / dev-allow-private-hosts are only allowed with VOD_ENV=dev");
         }
         this.allowHttp = allowHttp;
         this.devHosts = hosts;

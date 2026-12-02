@@ -1,5 +1,10 @@
 package vod.job;
 
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -8,12 +13,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import vod.upload.UploadService;
-
-import java.sql.PreparedStatement;
-import java.sql.Statement;
-import java.sql.Timestamp;
-import java.time.Instant;
-import java.util.List;
 
 /**
  * 重新转码 / 重试的 Idempotency-Key（vod_idempotency_key，V12）。和业务写入同一事务：
@@ -42,16 +41,18 @@ public class IdempotencyStore {
         if (existing != null) return existing;
         try {
             var keys = new GeneratedKeyHolder();
-            jdbc.update(con -> {
-                PreparedStatement ps = con.prepareStatement(
-                        "INSERT INTO vod_idempotency_key(tenant_id, operation, idem_key, fingerprint) VALUES (?,?,?,?)",
-                        Statement.RETURN_GENERATED_KEYS);
-                ps.setLong(1, tenantId);
-                ps.setString(2, operation);
-                ps.setString(3, key);
-                ps.setString(4, fingerprint);
-                return ps;
-            }, keys);
+            jdbc.update(
+                    con -> {
+                        PreparedStatement ps = con.prepareStatement(
+                                "INSERT INTO vod_idempotency_key(tenant_id, operation, idem_key, fingerprint) VALUES (?,?,?,?)",
+                                Statement.RETURN_GENERATED_KEYS);
+                        ps.setLong(1, tenantId);
+                        ps.setString(2, operation);
+                        ps.setString(3, key);
+                        ps.setString(4, fingerprint);
+                        return ps;
+                    },
+                    keys);
             return new Claim(UploadService.generatedId(keys), null);
         } catch (DuplicateKeyException race) {
             Claim again = existing(tenantId, operation, key, fingerprint);
@@ -67,10 +68,15 @@ public class IdempotencyStore {
     }
 
     private Claim existing(long tenantId, String operation, String key, String fingerprint) {
-        List<Object[]> rows = jdbc.query("SELECT id, fingerprint, job_id, created_at FROM vod_idempotency_key "
+        List<Object[]> rows = jdbc.query(
+                "SELECT id, fingerprint, job_id, created_at FROM vod_idempotency_key "
                         + "WHERE tenant_id = ? AND operation = ? AND idem_key = ? FOR UPDATE",
-                (rs, n) -> new Object[]{rs.getLong(1), rs.getString(2), rs.getObject(3) == null ? null : rs.getLong(3),
-                        rs.getTimestamp(4)}, tenantId, operation, key);
+                (rs, n) -> new Object[] {
+                    rs.getLong(1), rs.getString(2), rs.getObject(3) == null ? null : rs.getLong(3), rs.getTimestamp(4)
+                },
+                tenantId,
+                operation,
+                key);
         if (rows.isEmpty()) return null;
         Object[] row = rows.get(0);
         Timestamp created = (Timestamp) row[3];
@@ -81,7 +87,8 @@ public class IdempotencyStore {
         if (!fingerprint.equals(row[1])) {
             throw new UploadService.ConflictException("Idempotency-Key was used for a different request");
         }
-        if (row[2] == null) throw new UploadService.ConflictException("request with this Idempotency-Key is in progress");
+        if (row[2] == null)
+            throw new UploadService.ConflictException("request with this Idempotency-Key is in progress");
         return new Claim(null, (Long) row[2]);
     }
 }

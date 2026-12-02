@@ -3,7 +3,12 @@
 返回 (HTTP 状态码, JSON)。视频云连不上、超时、返回的不是 JSON 时按 502 返回（{"detail": ...}），
 调用方不会因为 Core 宕机抛出未处理异常变成 500。
 """
-import json, os, socket, urllib.error, urllib.request
+
+import json
+import os
+import socket
+import urllib.error
+import urllib.request
 
 BASE = os.environ.get("VOD_API_BASE", "http://vod-api:8001").rstrip("/")
 KEY = os.environ.get("VOD_API_KEY", "")
@@ -16,8 +21,8 @@ def call(method, path, body=None, transport=None):
         return transport(method, path, body)
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(
-        BASE + path, data=data, method=method,
-        headers={"X-Api-Key": KEY, "Content-Type": "application/json"})
+        BASE + path, data=data, method=method, headers={"X-Api-Key": KEY, "Content-Type": "application/json"}
+    )
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
             raw = resp.read().decode() or "{}"

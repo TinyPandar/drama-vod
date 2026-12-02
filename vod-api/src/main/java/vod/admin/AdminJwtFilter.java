@@ -4,15 +4,14 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 import vod.security.SecretGuard;
-
-import java.io.IOException;
-import java.util.List;
 
 /**
  * 只挂在 /api/v1/admin/** 的安全过滤链里（见 {@link AdminSecurityConfig}），不是全局 Servlet 过滤器。
@@ -36,11 +35,14 @@ public class AdminJwtFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String auth = request.getHeader("Authorization");
         if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7)) {
-            AdminJwt.Claims claims = AdminJwt.verify(auth.substring(7).trim(), secrets.adminJwtSecret(),
-                    System.currentTimeMillis() / 1000, leewaySeconds);
+            AdminJwt.Claims claims = AdminJwt.verify(
+                    auth.substring(7).trim(),
+                    secrets.adminJwtSecret(),
+                    System.currentTimeMillis() / 1000,
+                    leewaySeconds);
             if (claims != null && active(claims)) {
-                var authentication = new UsernamePasswordAuthenticationToken(claims.username(), null,
-                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+                var authentication = new UsernamePasswordAuthenticationToken(
+                        claims.username(), null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
                 SecurityContextHolder.getContext().setAuthentication(authentication);
                 request.setAttribute(ATTR, claims);
             }
@@ -52,7 +54,9 @@ public class AdminJwtFilter extends OncePerRequestFilter {
     private boolean active(AdminJwt.Claims claims) {
         Integer n = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM vod_admin_user WHERE id = ? AND username = ? AND status = 'ACTIVE'",
-                Integer.class, claims.userId(), claims.username());
+                Integer.class,
+                claims.userId(),
+                claims.username());
         return n != null && n > 0;
     }
 }

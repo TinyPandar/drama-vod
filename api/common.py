@@ -1,7 +1,14 @@
 """api 和 worker 共用的连接与队列拓扑（worker 目录里有同一份拷贝）。"""
-import json, logging, os, sys, time
 
-import boto3, pika, pymysql, redis
+import json
+import os
+import sys
+import time
+
+import boto3
+import pika
+import pymysql
+import redis
 from botocore.config import Config
 
 ENV = os.environ.get
@@ -14,14 +21,23 @@ Q_MAIN, Q_RETRY, Q_DLQ = "transcode", "transcode.retry", "transcode.dlq"
 
 def log(event, **kw):
     """一行一条 JSON 日志，带 trace_id/job_id，方便按链路 grep 或进 Loki/ELK。"""
-    print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": event, **kw}, ensure_ascii=False),
-          file=sys.stdout, flush=True)
+    print(
+        json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": event, **kw}, ensure_ascii=False),
+        file=sys.stdout,
+        flush=True,
+    )
 
 
 def db():
-    return pymysql.connect(host=ENV("MYSQL_HOST", "mysql"), user=ENV("MYSQL_USER", "vod"),
-                           password=ENV("MYSQL_PASSWORD", ""), database=ENV("MYSQL_DB", "vod"),
-                           autocommit=True, cursorclass=pymysql.cursors.DictCursor, charset="utf8mb4")
+    return pymysql.connect(
+        host=ENV("MYSQL_HOST", "mysql"),
+        user=ENV("MYSQL_USER", "vod"),
+        password=ENV("MYSQL_PASSWORD", ""),
+        database=ENV("MYSQL_DB", "vod"),
+        autocommit=True,
+        cursorclass=pymysql.cursors.DictCursor,
+        charset="utf8mb4",
+    )
 
 
 def rds():
@@ -29,18 +45,23 @@ def rds():
 
 
 def s3(endpoint=None):
-    return boto3.client("s3", endpoint_url=endpoint or ENV("S3_ENDPOINT", "http://minio:9000"),
-                        aws_access_key_id=ENV("S3_ACCESS_KEY"), aws_secret_access_key=ENV("S3_SECRET_KEY"),
-                        region_name="us-east-1",
-                        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint or ENV("S3_ENDPOINT", "http://minio:9000"),
+        aws_access_key_id=ENV("S3_ACCESS_KEY"),
+        aws_secret_access_key=ENV("S3_SECRET_KEY"),
+        region_name="us-east-1",
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+    )
 
 
 def mq_channel():
     conn = pika.BlockingConnection(pika.URLParameters(ENV("AMQP_URL")))
     ch = conn.channel()
     ch.queue_declare(Q_MAIN, durable=True)
-    ch.queue_declare(Q_RETRY, durable=True, arguments={
-        "x-dead-letter-exchange": "", "x-dead-letter-routing-key": Q_MAIN})
+    ch.queue_declare(
+        Q_RETRY, durable=True, arguments={"x-dead-letter-exchange": "", "x-dead-letter-routing-key": Q_MAIN}
+    )
     ch.queue_declare(Q_DLQ, durable=True)
     return conn, ch
 
@@ -52,8 +73,9 @@ def transcode_message(job_id: int, asset_id: int, trace_id: str | None) -> dict:
 
 
 def publish(ch, queue, body: dict, delay_ms: int | None = None):
-    props = pika.BasicProperties(delivery_mode=2, content_type="application/json",
-                                 expiration=str(delay_ms) if delay_ms else None)
+    props = pika.BasicProperties(
+        delivery_mode=2, content_type="application/json", expiration=str(delay_ms) if delay_ms else None
+    )
     ch.basic_publish("", queue, json.dumps(body).encode(), props)
 
 

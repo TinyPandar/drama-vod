@@ -1,5 +1,15 @@
 package vod.key;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,17 +23,6 @@ import vod.media.CorePlayToken;
 import vod.media.PlayToken;
 import vod.security.SecretGuard;
 
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.HexFormat;
-import java.util.List;
-
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-
 /** GET /keys/v1/{asset_id}：Core token 鉴权，不走 ApiKeyFilter。 */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -31,17 +30,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class KeyControllerTest {
     private static final String KEY_HEX = "00112233445566778899aabbccddeeff";
 
-    @Autowired MockMvc mvc;
-    @Autowired JdbcTemplate jdbc;
-    @Autowired SecretGuard secrets;
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    SecretGuard secrets;
 
     @BeforeEach
     void seed() {
-        for (String t : List.of("vod_content_key", "vod_usage_daily", "vod_media_asset", "vod_api_credential", "vod_tenant")) {
+        for (String t :
+                List.of("vod_content_key", "vod_usage_daily", "vod_media_asset", "vod_api_credential", "vod_tenant")) {
             jdbc.update("DELETE FROM " + t);
         }
         jdbc.update("INSERT INTO vod_tenant(id, name) VALUES (1, 'A'), (2, 'B')");
-        jdbc.update("INSERT INTO vod_api_credential(tenant_id, key_hash, scopes) VALUES (1, ?, 'asset')", ApiKeys.sha256("key-a"));
+        jdbc.update(
+                "INSERT INTO vod_api_credential(tenant_id, key_hash, scopes) VALUES (1, ?, 'asset')",
+                ApiKeys.sha256("key-a"));
     }
 
     @Test
@@ -50,23 +57,39 @@ class KeyControllerTest {
         String token = token(1, asset, 60);
         byte[] viaHeader = mvc.perform(get("/keys/v1/" + asset).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
-                .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.allOf(
-                        org.hamcrest.Matchers.containsString("no-store"), org.hamcrest.Matchers.containsString("private"))))
+                .andExpect(header().string(
+                                "Cache-Control",
+                                org.hamcrest.Matchers.allOf(
+                                        org.hamcrest.Matchers.containsString("no-store"),
+                                        org.hamcrest.Matchers.containsString("private"))))
                 .andExpect(header().string("Content-Type", "application/octet-stream"))
-                .andReturn().getResponse().getContentAsByteArray();
+                .andReturn()
+                .getResponse()
+                .getContentAsByteArray();
         assertArrayEquals(HexFormat.of().parseHex(KEY_HEX), viaHeader);
         byte[] viaQuery = mvc.perform(get("/keys/v1/" + asset).param("token", token))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsByteArray();
         assertArrayEquals(viaHeader, viaQuery);
     }
 
     @Test
     void tokenFromPlaybackTokenEndpointWorks() throws Exception {
         long asset = encryptedReadyAsset(1);
-        String body = mvc.perform(post("/api/v1/assets/" + asset + "/playback-token").header("X-Api-Key", "key-a"))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        String token = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("token").asText();
-        mvc.perform(get("/keys/v1/" + asset).header("Authorization", "Bearer " + token)).andExpect(status().isOk());
+        String body = mvc.perform(
+                        post("/api/v1/assets/" + asset + "/playback-token").header("X-Api-Key", "key-a"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        String token = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(body)
+                .get("token")
+                .asText();
+        mvc.perform(get("/keys/v1/" + asset).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
     }
 
     @Test
@@ -77,10 +100,12 @@ class KeyControllerTest {
         String forged = good.substring(0, good.length() - 2) + (good.endsWith("AA") ? "BB" : "AA");
         String expired = token(1, asset, -5);
         String otherAsset = token(1, other, 60);
-        String wrongSecret = CorePlayToken.issue(new CorePlayToken.Claims(1, asset, now() + 60, null),
+        String wrongSecret = CorePlayToken.issue(
+                new CorePlayToken.Claims(1, asset, now() + 60, null),
                 "not-the-secret".getBytes(StandardCharsets.UTF_8));
         String legacy = PlayToken.issue(7, asset, now() + 60, secrets.playTokenSecret());
-        mvc.perform(get("/keys/v1/" + asset)).andExpect(status().isUnauthorized())
+        mvc.perform(get("/keys/v1/" + asset))
+                .andExpect(status().isUnauthorized())
                 .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
         for (String bad : List.of(forged, expired, otherAsset, wrongSecret, legacy, "garbage")) {
             mvc.perform(get("/keys/v1/" + asset).header("Authorization", "Bearer " + bad))
@@ -118,7 +143,8 @@ class KeyControllerTest {
     }
 
     private String token(long tenantId, long assetId, long ttl) {
-        return CorePlayToken.issue(new CorePlayToken.Claims(tenantId, assetId, now() + ttl, null), secrets.playTokenSecret());
+        return CorePlayToken.issue(
+                new CorePlayToken.Claims(tenantId, assetId, now() + ttl, null), secrets.playTokenSecret());
     }
 
     private static long now() {
@@ -136,8 +162,13 @@ class KeyControllerTest {
     }
 
     private long insertAsset(long tenantId, String status, int encrypted) {
-        jdbc.update("INSERT INTO vod_media_asset(tenant_id, status, source_bucket, source_key, encrypted) VALUES (?,?,?,?,?)",
-                tenantId, status, "vod-source", "raw/x/source.mp4", encrypted);
+        jdbc.update(
+                "INSERT INTO vod_media_asset(tenant_id, status, source_bucket, source_key, encrypted) VALUES (?,?,?,?,?)",
+                tenantId,
+                status,
+                "vod-source",
+                "raw/x/source.mp4",
+                encrypted);
         return jdbc.queryForObject("SELECT MAX(id) FROM vod_media_asset", Long.class);
     }
 }

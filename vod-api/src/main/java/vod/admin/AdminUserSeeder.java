@@ -26,10 +26,13 @@ public class AdminUserSeeder implements ApplicationRunner {
     private final String password;
     private final int minLength;
 
-    public AdminUserSeeder(JdbcTemplate jdbc, PasswordEncoder encoder, SecretGuard secrets,
-                           @Value("${vod.admin.seed-username:}") String username,
-                           @Value("${vod.admin.seed-password:}") String password,
-                           @Value("${vod.security.min-secret-length:32}") int minLength) {
+    public AdminUserSeeder(
+            JdbcTemplate jdbc,
+            PasswordEncoder encoder,
+            SecretGuard secrets,
+            @Value("${vod.admin.seed-username:}") String username,
+            @Value("${vod.admin.seed-password:}") String password,
+            @Value("${vod.security.min-secret-length:32}") int minLength) {
         this.jdbc = jdbc;
         this.encoder = encoder;
         this.secrets = secrets;
@@ -49,14 +52,17 @@ public class AdminUserSeeder implements ApplicationRunner {
     }
 
     static boolean seed(JdbcTemplate jdbc, PasswordEncoder encoder, String username, String password) {
-        Integer existing = jdbc.queryForObject("SELECT COUNT(*) FROM vod_admin_user WHERE username = ?", Integer.class, username);
+        Integer existing =
+                jdbc.queryForObject("SELECT COUNT(*) FROM vod_admin_user WHERE username = ?", Integer.class, username);
         if (existing != null && existing > 0) return false;
         try {
-            jdbc.update("INSERT INTO vod_admin_user(username, password_hash, status) VALUES (?,?, 'ACTIVE')",
-                    username, encoder.encode(password));
+            jdbc.update(
+                    "INSERT INTO vod_admin_user(username, password_hash, status) VALUES (?,?, 'ACTIVE')",
+                    username,
+                    encoder.encode(password));
             return true;
         } catch (org.springframework.dao.DuplicateKeyException race) {
-            return false;  // 多实例同时启动
+            return false; // 多实例同时启动
         }
     }
 }

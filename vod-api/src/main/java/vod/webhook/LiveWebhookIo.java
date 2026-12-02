@@ -1,13 +1,5 @@
 package vod.webhook;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.annotation.Profile;
-import org.springframework.stereotype.Component;
-
-import javax.net.ssl.SNIHostName;
-import javax.net.ssl.SSLParameters;
-import javax.net.ssl.SSLSocket;
-import javax.net.ssl.SSLSocketFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -19,6 +11,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Component;
 
 /**
  * 生产用的 DNS 与投递。投递时 TCP 连接到 {@link WebhookTargetPolicy} 刚检查过的 IP（钉住地址），
@@ -37,9 +36,10 @@ public class LiveWebhookIo implements WebhookService.DnsLookup, WebhookService.W
     private final SSLSocketFactory tls;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public LiveWebhookIo(@Value("${vod.webhook.connect-timeout-ms:3000}") int connectTimeoutMs,
-                         @Value("${vod.webhook.read-timeout-ms:5000}") int readTimeoutMs,
-                         @Value("${vod.webhook.max-response-bytes:4096}") int maxResponseBytes) {
+    public LiveWebhookIo(
+            @Value("${vod.webhook.connect-timeout-ms:3000}") int connectTimeoutMs,
+            @Value("${vod.webhook.read-timeout-ms:5000}") int readTimeoutMs,
+            @Value("${vod.webhook.max-response-bytes:4096}") int maxResponseBytes) {
         this(connectTimeoutMs, readTimeoutMs, maxResponseBytes, (SSLSocketFactory) SSLSocketFactory.getDefault());
     }
 
@@ -61,8 +61,8 @@ public class LiveWebhookIo implements WebhookService.DnsLookup, WebhookService.W
     }
 
     @Override
-    public WebhookService.PostResult post(WebhookTargetPolicy.Target target, InetAddress address, String body,
-                                          Map<String, String> headers) {
+    public WebhookService.PostResult post(
+            WebhookTargetPolicy.Target target, InetAddress address, String body, Map<String, String> headers) {
         long deadline = System.currentTimeMillis() + connectTimeoutMs + (long) readTimeoutMs;
         Socket raw = new Socket();
         try (raw) {
@@ -87,8 +87,10 @@ public class LiveWebhookIo implements WebhookService.DnsLookup, WebhookService.W
             head.append("User-Agent: vod-api-webhook/1\r\n");
             head.append("Connection: close\r\n");
             for (var h : headers.entrySet()) {
-                if (h.getKey().indexOf('\r') >= 0 || h.getKey().indexOf('\n') >= 0
-                        || h.getValue().indexOf('\r') >= 0 || h.getValue().indexOf('\n') >= 0) {
+                if (h.getKey().indexOf('\r') >= 0
+                        || h.getKey().indexOf('\n') >= 0
+                        || h.getValue().indexOf('\r') >= 0
+                        || h.getValue().indexOf('\n') >= 0) {
                     throw new IllegalArgumentException("bad header");
                 }
                 head.append(h.getKey()).append(": ").append(h.getValue()).append("\r\n");
@@ -119,7 +121,8 @@ public class LiveWebhookIo implements WebhookService.DnsLookup, WebhookService.W
         int code = Integer.parseInt(parts[1]);
         byte[] buf = new byte[512];
         int n;
-        while (total < maxResponseBytes && System.currentTimeMillis() <= deadline
+        while (total < maxResponseBytes
+                && System.currentTimeMillis() <= deadline
                 && (n = in.read(buf, 0, Math.min(buf.length, maxResponseBytes - total))) > 0) {
             total += n;
         }

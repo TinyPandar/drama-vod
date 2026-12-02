@@ -2,18 +2,17 @@ package vod.job;
 
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Timestamp;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-
-import java.sql.Timestamp;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 任务积压与 outbox 待发 gauge，定时从库里读（间隔走 vod.metrics.refresh-interval-ms）。
@@ -41,44 +40,54 @@ public class JobMetrics {
             AtomicLong value = new AtomicLong();
             backlog.put(status, value);
             Gauge.builder("vod.jobs.backlog", value, AtomicLong::get)
-                    .description("Core transcode jobs in a non-terminal status").tag("status", status).register(registry);
+                    .description("Core transcode jobs in a non-terminal status")
+                    .tag("status", status)
+                    .register(registry);
         }
         for (String status : WAITING) {
             AtomicLong value = new AtomicLong();
             oldestAge.put(status, value);
             Gauge.builder("vod.jobs.oldest.age.seconds", value, AtomicLong::get)
                     .description("seconds since the oldest job entered this status (RETRYING includes backoff)")
-                    .tag("status", status).register(registry);
+                    .tag("status", status)
+                    .register(registry);
         }
         Gauge.builder("vod.outbox.pending", outboxPending, AtomicLong::get)
-                .description("outbox rows not yet confirmed by the broker").register(registry);
+                .description("outbox rows not yet confirmed by the broker")
+                .register(registry);
         Gauge.builder("vod.outbox.oldest.pending.age.seconds", outboxOldestAge, AtomicLong::get)
-                .description("seconds since the oldest pending outbox row was written").register(registry);
+                .description("seconds since the oldest pending outbox row was written")
+                .register(registry);
     }
 
-    @Scheduled(fixedDelayString = "${vod.metrics.refresh-interval-ms:15000}",
+    @Scheduled(
+            fixedDelayString = "${vod.metrics.refresh-interval-ms:15000}",
             initialDelayString = "${vod.metrics.refresh-initial-delay-ms:5000}")
     public void refresh() {
         try {
             Map<String, long[]> seen = new LinkedHashMap<>();
-            jdbc.query("SELECT status, COUNT(*) AS n, MIN(updated_at) AS oldest FROM vod_transcode_job "
+            jdbc.query(
+                    "SELECT status, COUNT(*) AS n, MIN(updated_at) AS oldest FROM vod_transcode_job "
                             + "WHERE status IN ('PENDING','RETRYING','RUNNING') GROUP BY status",
                     rs -> {
                         Timestamp oldest = rs.getTimestamp("oldest");
-                        seen.put(rs.getString("status"),
-                                new long[]{rs.getLong("n"), oldest == null ? Long.MIN_VALUE : oldest.getTime()});
+                        seen.put(
+                                rs.getString("status"),
+                                new long[] {rs.getLong("n"), oldest == null ? Long.MIN_VALUE : oldest.getTime()});
                     });
             long[] outbox = jdbc.queryForObject(
                     "SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM vod_outbox WHERE status = 'PENDING'",
                     (rs, n) -> {
                         Timestamp oldest = rs.getTimestamp("oldest");
-                        return new long[]{rs.getLong("n"), oldest == null ? Long.MIN_VALUE : oldest.getTime()};
+                        return new long[] {rs.getLong("n"), oldest == null ? Long.MIN_VALUE : oldest.getTime()};
                     });
-            long now = jdbc.queryForObject("SELECT CURRENT_TIMESTAMP", Timestamp.class).getTime();
+            long now = jdbc.queryForObject("SELECT CURRENT_TIMESTAMP", Timestamp.class)
+                    .getTime();
             for (String status : BACKLOG) {
                 long[] row = seen.get(status);
                 backlog.get(status).set(row == null ? 0 : row[0]);
-                if (oldestAge.containsKey(status)) oldestAge.get(status).set(ageSeconds(now, row == null ? Long.MIN_VALUE : row[1]));
+                if (oldestAge.containsKey(status))
+                    oldestAge.get(status).set(ageSeconds(now, row == null ? Long.MIN_VALUE : row[1]));
             }
             outboxPending.set(outbox[0]);
             outboxOldestAge.set(ageSeconds(now, outbox[1]));

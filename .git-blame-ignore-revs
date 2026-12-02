@@ -1,0 +1,10 @@
+# git blame 跳过的纯机械改动提交。GitHub 的 blame 视图会自动读这个文件；
+# 本地用：git config blame.ignoreRevsFile .git-blame-ignore-revs
+# 只登记格式化器 / 自动修复工具的输出，不登记手工改动。
+
+# plan/quality-ci：mvn spotless:apply（palantir-java-format 2.103.0）
+5c00f10bdbd10eb97593a3059e1c86c1ab088c01
+# plan/quality-ci：ruff format api worker scripts（Ruff 0.17.6）
+49e1597d6fac8300a0f15241a404f1ea0e0c71b3
+# plan/quality-ci：ruff check --fix api worker scripts（拆分 / 排序 import，删掉 7 个未用 import）
+9fe0197348420ea1caef19f7cf3017803a000f70

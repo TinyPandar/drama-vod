@@ -19,8 +19,11 @@ public class WebhookEvents {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void recordForJob(long jobId, String eventType, String reason) {
-        jdbc.update("INSERT INTO vod_webhook_event(tenant_id, event_type, job_id, asset_id, claim_version, error_code, reason) "
-                + "SELECT tenant_id, ?, id, asset_id, claim_version, error_code, ? FROM vod_transcode_job WHERE id = ?",
-                eventType, reason, jobId);
+        jdbc.update(
+                "INSERT INTO vod_webhook_event(tenant_id, event_type, job_id, asset_id, claim_version, error_code, reason) "
+                        + "SELECT tenant_id, ?, id, asset_id, claim_version, error_code, ? FROM vod_transcode_job WHERE id = ?",
+                eventType,
+                reason,
+                jobId);
     }
 }

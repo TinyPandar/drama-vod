@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """短剧 Demo 经视频云上传、转码、播放（vod-upload / vod-complete / vod-play 这组播放页在用的接口）。"""
-import json, subprocess, time, urllib.error, urllib.request
+
+import json
+import subprocess
+import time
+import urllib.error
+import urllib.request
 
 BASE = "http://nginx:8080"
 
@@ -26,17 +31,43 @@ def http(method, path, body=None, data=None):
 
 
 def main():
-    subprocess.run([
-        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=30",
-        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "8",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "/tmp/demo.mp4"], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=720x1280:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            "8",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "/tmp/demo.mp4",
+        ],
+        check=True,
+    )
     drama = http("POST", "/api/dramas", {"title": "vod-bridge"})[1]["drama_id"]
     free = http("POST", f"/api/dramas/{drama}/episodes", {"ep_no": 1, "title": "free"})[1]["episode_id"]
-    paid = http("POST", f"/api/dramas/{drama}/episodes", {"ep_no": 2, "title": "paid", "is_paid": True})[1]["episode_id"]
+    paid = http("POST", f"/api/dramas/{drama}/episodes", {"ep_no": 2, "title": "paid", "is_paid": True})[1][
+        "episode_id"
+    ]
     up = http("POST", f"/api/episodes/{free}/vod-upload")
     assert up[0] == 200 and up[1].get("put_url"), up
-    put = urllib.request.Request(up[1]["put_url"], data=open("/tmp/demo.mp4", "rb").read(), method="PUT",
-                                 headers={"Content-Type": "video/mp4"})
+    put = urllib.request.Request(
+        up[1]["put_url"], data=open("/tmp/demo.mp4", "rb").read(), method="PUT", headers={"Content-Type": "video/mp4"}
+    )
     with urllib.request.urlopen(put, timeout=60) as resp:
         assert resp.status in (200, 204)
     done = http("POST", f"/api/episodes/{free}/vod-complete")
@@ -64,8 +95,9 @@ def main():
             break
         time.sleep(2)
     assert play[0] == 200 and play[1]["master_url"].startswith("/hls/v1/"), play
-    decode = subprocess.run(["ffmpeg", "-v", "error", "-i", BASE + play[1]["master_url"], "-f", "null", "-"],
-                            capture_output=True, text=True)
+    decode = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", BASE + play[1]["master_url"], "-f", "null", "-"], capture_output=True, text=True
+    )
     assert decode.returncode == 0, decode.stderr[-300:]
     print("PASS demo 经视频云播放", play[1]["master_url"], flush=True)
     paid_up = http("POST", f"/api/episodes/{paid}/vod-upload")

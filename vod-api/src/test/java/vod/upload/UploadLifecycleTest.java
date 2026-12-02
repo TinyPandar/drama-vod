@@ -1,7 +1,27 @@
 package vod.upload;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,43 +36,38 @@ import vod.job.RecordingPublisher;
 import vod.storage.MemoryStorage;
 import vod.usage.UsageService;
 
-import java.sql.Timestamp;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-
 /** Phase 2 收尾：storage_object、会话过期、HEAD 校验、配额、分页、详情、幂等、key 过期与 scope、单任务查询。 */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class UploadLifecycleTest {
-    @Autowired MockMvc mvc;
-    @Autowired JdbcTemplate jdbc;
-    @Autowired MemoryStorage storage;
-    @Autowired RecordingPublisher publisher;
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    MemoryStorage storage;
+
+    @Autowired
+    RecordingPublisher publisher;
+
     private final ObjectMapper json = new ObjectMapper();
 
     @BeforeEach
     void seed() {
-        for (String table : List.of("vod_webhook_delivery", "vod_webhook_endpoint", "vod_usage_daily", "vod_outbox",
-                "vod_transcode_job", "vod_upload_session", "vod_media_asset", "vod_storage_object",
-                "vod_api_credential", "vod_tenant")) {
+        for (String table : List.of(
+                "vod_webhook_delivery",
+                "vod_webhook_endpoint",
+                "vod_usage_daily",
+                "vod_outbox",
+                "vod_transcode_job",
+                "vod_upload_session",
+                "vod_media_asset",
+                "vod_storage_object",
+                "vod_api_credential",
+                "vod_tenant")) {
             jdbc.update("DELETE FROM " + table);
         }
         jdbc.update("INSERT INTO vod_tenant(id, name) VALUES (1, 'A'), (2, 'B')");
@@ -81,8 +96,12 @@ class UploadLifecycleTest {
         assertEquals(1L, ((Number) object.get("tenant_id")).longValue());
         assertEquals(asset.get("source_bucket"), object.get("bucket"));
         assertEquals(asset.get("source_key"), object.get("object_key"));
-        assertEquals(object.get("object_key"), jdbc.queryForObject(
-                "SELECT object_key FROM vod_upload_session WHERE id = ?", String.class, opened.get("session_id").asLong()));
+        assertEquals(
+                object.get("object_key"),
+                jdbc.queryForObject(
+                        "SELECT object_key FROM vod_upload_session WHERE id = ?",
+                        String.class,
+                        opened.get("session_id").asLong()));
         assertEquals(null, object.get("size"));
 
         storage.put("vod-source", (String) object.get("object_key"), 256, "video/mp4");
@@ -91,9 +110,11 @@ class UploadLifecycleTest {
         // Worker 仍按旧列读源文件：这里用它的 JOIN 方式核对与 storage_object 对得上。
         Map<String, Object> workerView = jdbc.queryForMap(
                 "SELECT a.source_bucket, a.source_key, a.source_size FROM vod_transcode_job j "
-                        + "JOIN vod_media_asset a ON a.id = j.asset_id WHERE j.id = ?", done.get("job_id").asLong());
+                        + "JOIN vod_media_asset a ON a.id = j.asset_id WHERE j.id = ?",
+                done.get("job_id").asLong());
         Map<String, Object> after = jdbc.queryForMap(
-                "SELECT bucket, object_key, size, etag, content_type FROM vod_storage_object WHERE id = ?", object.get("id"));
+                "SELECT bucket, object_key, size, etag, content_type FROM vod_storage_object WHERE id = ?",
+                object.get("id"));
         assertEquals(after.get("bucket"), workerView.get("source_bucket"));
         assertEquals(after.get("object_key"), workerView.get("source_key"));
         assertEquals(256L, ((Number) after.get("size")).longValue());
@@ -109,8 +130,10 @@ class UploadLifecycleTest {
     void openRecordsSessionExpiry() throws Exception {
         Instant before = Instant.now();
         JsonNode opened = open("key-a", null, "{}");
-        Timestamp expiresAt = jdbc.queryForObject("SELECT expires_at FROM vod_upload_session WHERE id = ?",
-                Timestamp.class, opened.get("session_id").asLong());
+        Timestamp expiresAt = jdbc.queryForObject(
+                "SELECT expires_at FROM vod_upload_session WHERE id = ?",
+                Timestamp.class,
+                opened.get("session_id").asLong());
         assertTrue(!expiresAt.toInstant().isBefore(before.plusSeconds(899)));
         assertTrue(!expiresAt.toInstant().isAfter(Instant.now().plusSeconds(900)));
         assertEquals(900, opened.get("expires_in").asInt());
@@ -121,12 +144,18 @@ class UploadLifecycleTest {
     void expiredSessionCannotComplete() throws Exception {
         JsonNode opened = openAndUpload("key-a", null);
         long sessionId = opened.get("session_id").asLong();
-        jdbc.update("UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
-                Timestamp.from(Instant.now().minusSeconds(1)), sessionId);
+        jdbc.update(
+                "UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(1)),
+                sessionId);
         complete("key-a", sessionId, status().isConflict());
         assertNoJob();
-        assertEquals("UPLOADING", jdbc.queryForObject("SELECT status FROM vod_media_asset WHERE id = ?",
-                String.class, opened.get("asset_id").asLong()));
+        assertEquals(
+                "UPLOADING",
+                jdbc.queryForObject(
+                        "SELECT status FROM vod_media_asset WHERE id = ?",
+                        String.class,
+                        opened.get("asset_id").asLong()));
     }
 
     @Test
@@ -146,11 +175,14 @@ class UploadLifecycleTest {
         JsonNode first = complete("key-a", sessionId, status().isOk());
         jdbc.update("UPDATE vod_media_asset SET status = 'READY' WHERE id = ?", assetId);
         // 会话已 COMPLETED 且过期，但任务已存在：仍幂等返回同一任务。
-        jdbc.update("UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
-                Timestamp.from(Instant.now().minusSeconds(1)), sessionId);
+        jdbc.update(
+                "UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(1)),
+                sessionId);
         JsonNode again = complete("key-a", sessionId, status().isOk());
         assertEquals(first.get("job_id").asLong(), again.get("job_id").asLong());
-        assertEquals("READY", jdbc.queryForObject("SELECT status FROM vod_media_asset WHERE id = ?", String.class, assetId));
+        assertEquals(
+                "READY", jdbc.queryForObject("SELECT status FROM vod_media_asset WHERE id = ?", String.class, assetId));
     }
 
     @Test
@@ -158,7 +190,9 @@ class UploadLifecycleTest {
         JsonNode opened = open("key-a", "done-1", "{}");
         assertTrue(opened.hasNonNull("put_url"));
         storage.put("vod-source", sourceKey(opened));
-        long jobId = complete("key-a", opened.get("session_id").asLong(), status().isOk()).get("job_id").asLong();
+        long jobId = complete("key-a", opened.get("session_id").asLong(), status().isOk())
+                .get("job_id")
+                .asLong();
 
         JsonNode replay = open("key-a", "done-1", "{}");
         assertTrue(!replay.has("put_url"), replay.toString());
@@ -170,8 +204,10 @@ class UploadLifecycleTest {
         assertEquals("PENDING", replay.get("job_status").asText());
 
         // 会话过期后重放已完成会话：仍只返回信息，不签发 PUT，也不报过期。
-        jdbc.update("UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
-                Timestamp.from(Instant.now().minusSeconds(1)), opened.get("session_id").asLong());
+        jdbc.update(
+                "UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(1)),
+                opened.get("session_id").asLong());
         JsonNode late = open("key-a", "done-1", "{}");
         assertTrue(!late.has("put_url"));
         assertEquals(jobId, late.get("job_id").asLong());
@@ -226,8 +262,10 @@ class UploadLifecycleTest {
 
     @Test
     void filenameExtensionIsValidatedAndUsedForKey() throws Exception {
-        mvc.perform(post("/api/v1/uploads").header("X-Api-Key", "key-a")
-                        .contentType("application/json").content("{\"filename\":\"evil.exe\"}"))
+        mvc.perform(post("/api/v1/uploads")
+                        .header("X-Api-Key", "key-a")
+                        .contentType("application/json")
+                        .content("{\"filename\":\"evil.exe\"}"))
                 .andExpect(status().isBadRequest());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM vod_media_asset", Integer.class));
 
@@ -247,14 +285,19 @@ class UploadLifecycleTest {
         assertEquals(128L, jdbc.queryForObject("SELECT storage_used_bytes FROM vod_tenant WHERE id = 1", Long.class));
 
         JsonNode second = openAndUpload("key-a", null);
-        mvc.perform(post("/api/v1/uploads/" + second.get("session_id").asLong() + "/complete").header("X-Api-Key", "key-a"))
+        mvc.perform(post("/api/v1/uploads/" + second.get("session_id").asLong() + "/complete")
+                        .header("X-Api-Key", "key-a"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.detail").value("storage quota exceeded"));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_job", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_outbox", Integer.class));
         assertEquals(128L, jdbc.queryForObject("SELECT storage_used_bytes FROM vod_tenant WHERE id = 1", Long.class));
-        assertEquals("OPEN", jdbc.queryForObject("SELECT status FROM vod_upload_session WHERE id = ?",
-                String.class, second.get("session_id").asLong()));
+        assertEquals(
+                "OPEN",
+                jdbc.queryForObject(
+                        "SELECT status FROM vod_upload_session WHERE id = ?",
+                        String.class,
+                        second.get("session_id").asLong()));
 
         // 别的租户不受影响（默认配置不限制）。
         JsonNode other = openAndUpload("key-b", null);
@@ -267,7 +310,7 @@ class UploadLifecycleTest {
         limited.reserveStorage(1, 60);
         assertThrows(UsageService.QuotaExceededException.class, () -> limited.reserveStorage(1, 60));
         jdbc.update("UPDATE vod_tenant SET storage_quota_bytes = 0 WHERE id = 1");
-        limited.reserveStorage(1, 1_000_000);  // 租户显式 0 = 不限制
+        limited.reserveStorage(1, 1_000_000); // 租户显式 0 = 不限制
         UsageService unlimited = new UsageService(jdbc, 0);
         unlimited.reserveStorage(2, Long.MAX_VALUE / 4);
     }
@@ -277,7 +320,8 @@ class UploadLifecycleTest {
     @Test
     void assetListIsPagedAndTenantScoped() throws Exception {
         List<Long> mine = new ArrayList<>();
-        for (int i = 0; i < 3; i++) mine.add(open("key-a", null, "{}").get("asset_id").asLong());
+        for (int i = 0; i < 3; i++)
+            mine.add(open("key-a", null, "{}").get("asset_id").asLong());
         long theirs = open("key-b", null, "{}").get("asset_id").asLong();
 
         JsonNode page1 = getJson("/api/v1/assets?limit=2", "key-a");
@@ -301,7 +345,8 @@ class UploadLifecycleTest {
         assertEquals(theirs, b.get("assets").get(0).get("id").asLong());
 
         mvc.perform(get("/api/v1/assets?limit=0").header("X-Api-Key", "key-a")).andExpect(status().isBadRequest());
-        mvc.perform(get("/api/v1/assets?cursor=abc").header("X-Api-Key", "key-a")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/assets?cursor=abc").header("X-Api-Key", "key-a"))
+                .andExpect(status().isBadRequest());
     }
 
     // 6. 资产详情
@@ -311,8 +356,10 @@ class UploadLifecycleTest {
         JsonNode opened = openAndUpload("key-a", null);
         long assetId = opened.get("asset_id").asLong();
         complete("key-a", opened.get("session_id").asLong(), status().isOk());
-        jdbc.update("UPDATE vod_media_asset SET status = 'READY', hls_prefix = ?, duration_ms = 8000, width = 720, height = 1280 WHERE id = ?",
-                "core/" + assetId + "/", assetId);
+        jdbc.update(
+                "UPDATE vod_media_asset SET status = 'READY', hls_prefix = ?, duration_ms = 8000, width = 720, height = 1280 WHERE id = ?",
+                "core/" + assetId + "/",
+                assetId);
 
         mvc.perform(get("/api/v1/assets/" + assetId).header("X-Api-Key", "key-a"))
                 .andExpect(status().isOk())
@@ -361,23 +408,31 @@ class UploadLifecycleTest {
         } finally {
             pool.shutdownNow();
         }
-        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_upload_session WHERE tenant_id = 1", Integer.class));
+        assertEquals(
+                1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_upload_session WHERE tenant_id = 1", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_media_asset WHERE tenant_id = 1", Integer.class));
-        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_storage_object WHERE tenant_id = 1", Integer.class));
+        assertEquals(
+                1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_storage_object WHERE tenant_id = 1", Integer.class));
 
         // 另一个租户用同一个 key 是独立的。
         JsonNode other = open("key-b", "same-key", "{}");
-        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_upload_session WHERE tenant_id = 2", Integer.class));
+        assertEquals(
+                1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_upload_session WHERE tenant_id = 2", Integer.class));
         assertTrue(other.get("asset_id").asLong() > 0);
     }
 
     @Test
     void idempotentReplayOfExpiredSessionIsRejected() throws Exception {
         JsonNode opened = open("key-a", "late", "{}");
-        jdbc.update("UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
-                Timestamp.from(Instant.now().minusSeconds(1)), opened.get("session_id").asLong());
-        mvc.perform(post("/api/v1/uploads").header("X-Api-Key", "key-a").header("Idempotency-Key", "late")
-                        .contentType("application/json").content("{}"))
+        jdbc.update(
+                "UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(1)),
+                opened.get("session_id").asLong());
+        mvc.perform(post("/api/v1/uploads")
+                        .header("X-Api-Key", "key-a")
+                        .header("Idempotency-Key", "late")
+                        .contentType("application/json")
+                        .content("{}"))
                 .andExpect(status().isConflict());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_upload_session", Integer.class));
     }
@@ -387,16 +442,20 @@ class UploadLifecycleTest {
     @Test
     void expiredKeyIsUnauthorizedAndFutureExpiryWorks() throws Exception {
         mvc.perform(get("/api/v1/assets").header("X-Api-Key", "key-a-expired")).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/v1/assets").header("Authorization", "Bearer key-a-expired")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/assets").header("Authorization", "Bearer key-a-expired"))
+                .andExpect(status().isUnauthorized());
         mvc.perform(get("/api/v1/assets").header("X-Api-Key", "key-a-future")).andExpect(status().isOk());
-        jdbc.update("UPDATE vod_api_credential SET status = 'REVOKED' WHERE key_hash = ?", ApiKeys.sha256("key-a-future"));
+        jdbc.update(
+                "UPDATE vod_api_credential SET status = 'REVOKED' WHERE key_hash = ?", ApiKeys.sha256("key-a-future"));
         mvc.perform(get("/api/v1/assets").header("X-Api-Key", "key-a-future")).andExpect(status().isUnauthorized());
     }
 
     @Test
     void scopesAreEnforcedPerEndpoint() throws Exception {
-        mvc.perform(post("/api/v1/uploads").header("X-Api-Key", "key-a-asset-only")
-                        .contentType("application/json").content("{}"))
+        mvc.perform(post("/api/v1/uploads")
+                        .header("X-Api-Key", "key-a-asset-only")
+                        .contentType("application/json")
+                        .content("{}"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.detail").value("insufficient scope"));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM vod_upload_session", Integer.class));
@@ -406,14 +465,19 @@ class UploadLifecycleTest {
                         .header("X-Api-Key", "key-a-asset-only"))
                 .andExpect(status().isForbidden());
         assertNoJob();
-        mvc.perform(get("/api/v1/assets").header("X-Api-Key", "key-a-asset-only")).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/assets").header("X-Api-Key", "key-a-asset-only"))
+                .andExpect(status().isOk());
         mvc.perform(get("/api/v1/assets/" + opened.get("asset_id").asLong()).header("X-Api-Key", "key-a-asset-only"))
                 .andExpect(status().isOk());
         mvc.perform(get("/api/v1/jobs").header("X-Api-Key", "key-a-asset-only")).andExpect(status().isForbidden());
-        mvc.perform(get("/api/v1/jobs/1").header("X-Api-Key", "key-a-asset-only")).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/jobs/1").header("X-Api-Key", "key-a-asset-only"))
+                .andExpect(status().isForbidden());
 
         mvc.perform(get("/api/v1/jobs").header("X-Api-Key", "key-a-all")).andExpect(status().isOk());
-        mvc.perform(post("/api/v1/uploads").header("X-Api-Key", "key-a-all").contentType("application/json").content("{}"))
+        mvc.perform(post("/api/v1/uploads")
+                        .header("X-Api-Key", "key-a-all")
+                        .contentType("application/json")
+                        .content("{}"))
                 .andExpect(status().isOk());
     }
 
@@ -422,8 +486,12 @@ class UploadLifecycleTest {
     @Test
     void jobDetailIsTenantScoped() throws Exception {
         JsonNode opened = openAndUpload("key-a", null);
-        long jobId = complete("key-a", opened.get("session_id").asLong(), status().isOk()).get("job_id").asLong();
-        jdbc.update("UPDATE vod_transcode_job SET attempts = 2, claim_version = 3, last_error = 'ffmpeg exit 1' WHERE id = ?", jobId);
+        long jobId = complete("key-a", opened.get("session_id").asLong(), status().isOk())
+                .get("job_id")
+                .asLong();
+        jdbc.update(
+                "UPDATE vod_transcode_job SET attempts = 2, claim_version = 3, last_error = 'ffmpeg exit 1' WHERE id = ?",
+                jobId);
 
         mvc.perform(get("/api/v1/jobs/" + jobId).header("X-Api-Key", "key-a"))
                 .andExpect(status().isOk())
@@ -435,12 +503,17 @@ class UploadLifecycleTest {
                 .andExpect(jsonPath("$.last_error").value("ffmpeg exit 1"))
                 .andExpect(jsonPath("$.tenant_id").doesNotExist());
         mvc.perform(get("/api/v1/jobs/" + jobId).header("X-Api-Key", "key-b")).andExpect(status().isNotFound());
-        mvc.perform(get("/api/v1/jobs/" + (jobId + 1000)).header("X-Api-Key", "key-a")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/jobs/" + (jobId + 1000)).header("X-Api-Key", "key-a"))
+                .andExpect(status().isNotFound());
     }
 
     private void credential(long tenantId, String raw, String scopes, Instant expiresAt) {
-        jdbc.update("INSERT INTO vod_api_credential(tenant_id, key_hash, scopes, expires_at) VALUES (?,?,?,?)",
-                tenantId, ApiKeys.sha256(raw), scopes, expiresAt == null ? null : Timestamp.from(expiresAt));
+        jdbc.update(
+                "INSERT INTO vod_api_credential(tenant_id, key_hash, scopes, expires_at) VALUES (?,?,?,?)",
+                tenantId,
+                ApiKeys.sha256(raw),
+                scopes,
+                expiresAt == null ? null : Timestamp.from(expiresAt));
     }
 
     private void assertNoJob() {
@@ -449,8 +522,11 @@ class UploadLifecycleTest {
     }
 
     private String sourceKey(JsonNode opened) {
-        return jdbc.queryForObject("SELECT o.object_key FROM vod_media_asset a JOIN vod_storage_object o "
-                + "ON o.id = a.source_object_id WHERE a.id = ?", String.class, opened.get("asset_id").asLong());
+        return jdbc.queryForObject(
+                "SELECT o.object_key FROM vod_media_asset a JOIN vod_storage_object o "
+                        + "ON o.id = a.source_object_id WHERE a.id = ?",
+                String.class,
+                opened.get("asset_id").asLong());
     }
 
     private JsonNode openAndUpload(String key, String idempotency) throws Exception {
@@ -460,20 +536,33 @@ class UploadLifecycleTest {
     }
 
     private JsonNode open(String key, String idempotency, String body) throws Exception {
-        var req = post("/api/v1/uploads").header("X-Api-Key", key).contentType("application/json").content(body);
+        var req = post("/api/v1/uploads")
+                .header("X-Api-Key", key)
+                .contentType("application/json")
+                .content(body);
         if (idempotency != null) req.header("Idempotency-Key", idempotency);
-        return json.readTree(mvc.perform(req).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        return json.readTree(mvc.perform(req)
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString());
     }
 
     private JsonNode complete(String key, long sessionId, ResultMatcher expected) throws Exception {
-        String body = mvc.perform(post("/api/v1/uploads/" + sessionId + "/complete").header("X-Api-Key", key))
+        String body = mvc.perform(
+                        post("/api/v1/uploads/" + sessionId + "/complete").header("X-Api-Key", key))
                 .andExpect(expected)
-                .andReturn().getResponse().getContentAsString();
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
         return json.readTree(body);
     }
 
     private JsonNode getJson(String path, String key) throws Exception {
         return json.readTree(mvc.perform(get(path).header("X-Api-Key", key))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString());
     }
 }

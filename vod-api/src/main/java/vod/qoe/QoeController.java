@@ -3,6 +3,11 @@ package vod.qoe;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.io.InputStream;
+import java.time.Instant;
+import java.util.Map;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -12,12 +17,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 import vod.media.CorePlayToken;
 import vod.security.SecretGuard;
-
-import java.io.IOException;
-import java.io.InputStream;
-import java.time.Instant;
-import java.util.Map;
-import java.util.regex.Pattern;
 
 /**
  * POST /api/v1/qoe：播放器上报 QoE。ApiKeyFilter 对这个路径放行（sendBeacon 不能带头），
@@ -43,10 +42,12 @@ public class QoeController {
     private final int maxEvents;
 
     /** 宽限期、body 与批大小都是配置项，默认值只是开发默认。 */
-    public QoeController(QoeMetrics metrics, SecretGuard secrets,
-                         @Value("${vod.qoe.token-grace-seconds:3600}") long graceSeconds,
-                         @Value("${vod.qoe.max-body-bytes:16384}") int maxBodyBytes,
-                         @Value("${vod.qoe.max-events:50}") int maxEvents) {
+    public QoeController(
+            QoeMetrics metrics,
+            SecretGuard secrets,
+            @Value("${vod.qoe.token-grace-seconds:3600}") long graceSeconds,
+            @Value("${vod.qoe.max-body-bytes:16384}") int maxBodyBytes,
+            @Value("${vod.qoe.max-events:50}") int maxEvents) {
         this.metrics = metrics;
         this.secrets = secrets;
         this.graceSeconds = Math.max(0, graceSeconds);
@@ -68,11 +69,14 @@ public class QoeController {
         if (body == null || !body.isObject()) return error(400, "invalid json");
         JsonNode token = body.get("token");
         var claims = token != null && token.isTextual()
-                ? CorePlayToken.verify(token.asText(), secrets.playTokenSecret(), Instant.now().getEpochSecond(), graceSeconds)
+                ? CorePlayToken.verify(
+                        token.asText(), secrets.playTokenSecret(), Instant.now().getEpochSecond(), graceSeconds)
                 : null;
         if (claims == null) return error(401, "invalid or expired play token");
         JsonNode session = body.get("session_id");
-        if (session == null || !session.isTextual() || !SESSION.matcher(session.asText()).matches()) {
+        if (session == null
+                || !session.isTextual()
+                || !SESSION.matcher(session.asText()).matches()) {
             return error(400, "session_id must match [A-Za-z0-9_-]{1,64}");
         }
         JsonNode events = body.get("events");
@@ -82,8 +86,14 @@ public class QoeController {
         for (JsonNode event : events) {
             if (record(event)) accepted++;
         }
-        log.debug("qoe tenant={} asset={} viewer={} session={} events={} accepted={}", claims.tenantId(),
-                claims.assetId(), claims.viewerId(), session.asText(), events.size(), accepted);
+        log.debug(
+                "qoe tenant={} asset={} viewer={} session={} events={} accepted={}",
+                claims.tenantId(),
+                claims.assetId(),
+                claims.viewerId(),
+                session.asText(),
+                events.size(),
+                accepted);
         return ResponseEntity.noContent().cacheControl(NO_STORE).build();
     }
 
@@ -100,7 +110,9 @@ public class QoeController {
                 if (ms < 0) return false;
                 metrics.rebuffer(ms);
             }
-            case "error" -> metrics.error(event.path("code").isTextual() ? event.path("code").asText() : null);
+            case "error" ->
+                metrics.error(
+                        event.path("code").isTextual() ? event.path("code").asText() : null);
             case "ended" -> {
                 // 只确认会话正常结束；没有对应指标，不建表。
             }

@@ -6,6 +6,316 @@ Docker Compose 点播系统：VOD Core 视频云（Java 21 + Spring Boot 控制�
 
 路线图见 [docs/panda-vod-roadmap.html](docs/panda-vod-roadmap.html)，旧接口兼容约定见 [docs/phase-0-contract.md](docs/phase-0-contract.md)。
 
+## 分支方案：静态质量检测（`plan/quality-ci`，进行中，2026-12-02）
+
+本分支：`plan/quality-ci`，基线 `main` = `3c730db`（`3c730dbfb7b4a37d7d67af61f20414ced51c1e61`，`plan/capacity` 已于 2026-12-02 合并）。本节只写需求，实现说明写在本节后面，不要改需求原文。决策记录见 [docs/decisions.md](docs/decisions.md) 2026-12-02 一条。
+
+> 当前状态（2026-12-02）：只有需求，没有代码改动。本轮要上的工具集已由 Frank 确认（见下）；规则怎么开门禁、格式化怎么分提交等还没拍板。不要自行合并到 `main`，不要 force-push，不要把密钥、口令写进仓库或报告。
+
+### 目标
+
+补上仓库现在缺的静态质量门禁：代码风格、明显的 bug 模式、基本 lint。这一轮不是补测试，也不扩业务功能。
+
+现有 CI（`.github/workflows/ci.yml`）已经在跑：`vod-api` 的 `mvn test`（含连 MySQL 的用例），`python` 的契约检查和 `scripts/test_*.py`，`console` 的 `npm run build`（里面已经有 `vue-tsc --noEmit`）。这些都要保留，不要拆掉 `vue-tsc`。缺的是风格检查和静态分析。
+
+项目口径仍是模块化单体：vod-api + worker + nginx + Demo 客户，不要写成微服务。
+
+### 现状
+
+当前 main 上没有 SpotBugs、Spotless、JaCoCo、Ruff、ESLint 的配置或 CI 步骤。Java 构建只有 Spring Boot 插件和单元测试；Python 没有统一的格式 / lint 工具；控制台有 TypeScript 检查，没有 ESLint。
+
+### 已拍板的工具与取舍
+
+Frank 说「还是全上」，指的是下面这组已经建议并确认的工具，不是把 Sonar、覆盖率百分比门禁、CVE 卡构建也一起上。
+
+- **Java（vod-api，Java 21 / Spring Boot）：SpotBugs + Spotless；JaCoCo 先出报告，CI 不按百分比卡死。**
+  - SpotBugs 相对 Error Prone，或再叠 FindSecBugs：先上 SpotBugs。规则面宽，Java 生态常用，先不上一套更重的编译器插件。
+  - Spotless 相对 Checkstyle / Palantir：用 Spotless 做自动排版，避免先上一套只报不改的风格检查。
+  - JaCoCo 先出报告、不卡百分比，相对一上来就设 80% 门禁：先看清楚实际盖了什么，避免被无意义的数字卡死。
+- **Python：Ruff，覆盖 `api/`、`worker/`、`scripts/`。**
+  - 相对 flake8 + black + isort，或 pylint：一个工具覆盖格式和 lint，快，生态已经是主流。
+- **前端控制台：本轮补上 ESLint。**
+  - 相对后补：Frank 要本轮全上，所以现在补。具体预设规则由实现者出方案，Frank 再拍板。现有 `vue-tsc --noEmit` 已经跑在 `npm run build` 里，不要拆掉。
+
+接入方式：接到现有 `.github/workflows/ci.yml` 的三个 job（`vod-api` / `python` / `console`）。本地命令与 CI 一致，并写进 README。
+
+### 要做的
+
+1. 把已拍板的工具配进仓库，接到现有 CI 三个 job；本地提供与 CI 相同的命令，并写在 README 里。
+2. 先在当前 main 的代码上跑出问题清单（各工具的命中数和类型），再按拍板打开门禁。不要一上来就把现有代码卡死。
+3. JaCoCo 报告要能在本地和 CI 产出，但不按覆盖率百分比失败。
+4. 格式化若产生大量改动，单独成可审查的提交，不要和逻辑改动混在一起。
+
+插件版本、配置怎么放、CI 步骤怎么写，由实现者设计，不要在需求里写死。
+
+### 本分支不要做
+
+- 不上 Sonar。跟现有 CI 重复、接入成本高，本轮用不着。
+- 不按覆盖率百分比卡死构建（例如 80%）。
+- 不用 CVE / 依赖漏洞扫描把构建卡死。
+- 不修本来就脆的 `browser_check.py`，不改 Compose live 工作流。那类红灯不算进本轮验收。
+- 不做转码画质检测（VMAF / SSIM），那是另一条线。
+- 不借机重写业务。格式化工具若产生大量改动，应单独可审查，不要跟逻辑改动混在一起。
+- 不拆成微服务，不改接口语义。
+
+### 落地顺序
+
+先在这条分支上，用当前 main 的代码跑出问题清单（规模、类型），再决定哪些规则立刻让 CI 失败、哪些先记 baseline。不要一上来就把现有代码卡死。
+
+格式化如果差量大，单独成可审查的提交。具体怎么分提交见「尚未拍板」。
+
+### 尚未拍板（不要当成已定）
+
+下面这些由实现者出方案，Frank 拍板后再做对应改动，不要写成已经定了：
+
+- ESLint 用哪一套预设规则。
+- Spotless 用哪一种具体排版风格。
+- 第一轮大量自动格式化如何分提交。
+- 问题清单出来之后，哪些规则立刻让 CI 失败，哪些先记 baseline。
+
+### 怎么算整体做完
+
+实现说明写在本节后面，逐条附上证据（真实命令、输出或报告）。「配置已经写上」不算做完；没跑的项单独列出名称和原因。不要编造性能数字。
+
+1. 工具已配进仓库，本地有与 CI 相同的命令，并且写在 README 里。
+2. 先出问题清单：各工具在当前 main 代码上的命中数和类型；再按拍板打开门禁。
+3. 门禁打开后，CI 三个 job 能绿；现有单元测试、`vue-tsc`、`contract_check` 不退步，附这次真实跑过的结果。
+4. JaCoCo 报告能在本地和 CI 产出，但不因为覆盖率百分比失败。
+5. `docs/decisions.md` 补上本轮决策。
+6. 不把 Compose live / `browser_check` 的红灯算进本轮验收。
+
+### 实现说明（2026-12-02：门禁已在 CI 打开，三个 job 绿；未合并）
+
+以下是实现者写的，不属于需求原文。
+
+**状态**：问题清单和四项方案见本节后半部分；Frank 当天拍板，四项都选「甲」，另定 `ruff format` 行宽 120、Ruff 剩下的 F841 / B904 六条手修（决策见 [docs/decisions.md](docs/decisions.md) 2026-12-02 第二条）。工具全部配进仓库，格式化按工具分成单独的机械提交，门禁已在 CI 打开：门禁打开后的 CI 三个 job 全绿；反向验证时，五个新门禁都会让 CI 变红。没有合并到 `main`，没有 force-push。
+
+**分支**：一开始本机连不上 github.com 的 git 通道（HTTPS 443 超时，SSH 22 被重置），只能访问 api.github.com。本地的 `plan/quality-ci` 是用 GitHub API 取回提交元数据和文件 blob 后逐个重建的：合并提交 `3c730db` 和需求提交 `b030c02` 的 SHA 都与远端一致。之后的推送都是普通快进推送（后半程经本机 Clash 代理），没有 force-push。
+
+**环境**：Windows 11；JDK 21（JetBrains Runtime 21.0.6；CI 用 Temurin 21）+ Maven 3.9.16；Node 24.19 / npm 11.17（CI 用 Node 24）；Ruff 0.17.6；MySQL 8.4 一次性 Docker 容器（与 CI 服务容器同版本）。Python 测试在 Docker 里跑：`drama-vod-cap-worker` 镜像（Python 3.12.16、ffmpeg 7.1）加装 `api/requirements.txt` 和 `httpx==0.28.1`，执行与 CI python job 一字不差的循环（`contract_check.py` + `scripts/test_*.py`，有跳过也算失败）。控制台检查在从 `git archive` 导出的 LF 副本里跑，和 CI 的 Linux 检出一致。这台 Windows 上 `python3` 是应用商店的空壳别名，本机一律用 `python`。
+
+#### 提交顺序（拍板后按方案甲）
+
+| 提交 | 内容 | 核对 |
+|---|---|---|
+| `0dc41f3` | JaCoCo 只出报告（拍板前已提交，本来就定了不卡） | 见下面 JaCoCo 一节 |
+| `9bf72a4` | README：问题清单和四项方案 | — |
+| `0f698fb` | `jacoco_summary.py` 在 CI 里多输出一条 notice 注解（注解不用登录就能从 check-runs 接口读到） | — |
+| `3d32531` | **配置**，不改源码、不接 CI：pom 加 Spotless（palantir-java-format 2.103.0）和 SpotBugs 4.10.5（都不绑生命周期，`mvn test` 不变）、`vod-api/spotbugs-exclude.xml`、`ruff.toml`、`requirements-lint.txt`（`ruff==0.17.6`）、控制台 ESLint（`eslint.config.js`、4 个 devDependency、`npm run lint`）、`scripts/check_format_only.py` | lock 文件里已有的包版本一个没变，只新增 124 个包 |
+| `5c00f10` | **`mvn spotless:apply`**：100 个 Java 文件，+4224 / −2128，只在 `vod-api/src` | `check_format_only.py`：100 个文件去掉空白、import 排序后全部一致；`spotless:check` 通过；再跑一次 apply 没有新改动 |
+| `49e1597` | **`ruff format api worker scripts`**：44 个文件，+2606 / −880 | 44 个文件语法树全部不变；`api/common.py` 与 `worker/common.py` 仍逐字相同；Python 测试全过（见下） |
+| `9fe0197` | **`ruff check --fix`**（只用安全修复）：34 个文件，拆分和排序 import，删掉 7 个未用的 import | `--allow-import-changes`：除 import 语句外语法树不变，删掉的正是 `api/common.py`、`worker/common.py` 的 `logging`，`api/main.py` 的 `os`，`worker/worker.py` 的 `job_route.updates_episode`，`scripts/media_live.py` 的 `base64`，`scripts/nginx_local_check.py` 的 `json`，`scripts/platform_live.py` 的 `socket`；没有别的模块从这些文件里导入它们 |
+| `212cd8c` | **手修 Python**：B904 五处改成 `raise … from e`（`api/main.py` 3 处、`worker/worker.py` 2 处，与 `worker.py` 里已有的写法一致；原异常本来就挂在 `__context__` 上，现在是显式的 `__cause__`，响应和错误码不变）；F841 删掉 `scripts/console_live.py` 里没用的 Playwright locator | `ruff check` 全过；新增的 `e` 只在各自的 raise 里用，没有遮蔽同名变量 |
+| `7a230fd` | **手修控制台**：`session.ts` 的三元当语句改成 if / else；`UsageView.vue` 删掉没用的 `StatusBadge` import | `npm run lint` 通过；`npm run build` 的产物与仓库里提交的完全相同 |
+| `5324f7f` | `.git-blame-ignore-revs` 登记 `5c00f10`、`49e1597`、`9fe0197` | `git blame --ignore-revs-file` 能越过格式化提交指回原作者提交 |
+| `c1f395b` | **开门禁**：只改 `ci.yml`，三个 job 原有步骤不动，静态检查追加在末尾 | CI 运行 46872213215 全绿（见下） |
+| `99153e4` | 反向验证：每道门禁故意放一个违规 | CI 运行 46873301854：五个新门禁步骤全红，其余步骤全绿 |
+| `3fc8db4` | 撤销 `99153e4`（撤销后的树与 `c1f395b` 完全相同） | CI 运行 46873997081 全绿 |
+
+#### 门禁和 baseline
+
+- **SpotBugs**（`mvn -B compile spotbugs:check`）：只查主代码，effort=Max，threshold=Medium。`vod-api/spotbugs-exclude.xml` 全局关掉 EI_EXPOSE_REP、EI_EXPOSE_REP2、CT_CONSTRUCTOR_THROW（Spring 噪音，87 条），其余 12 条按「类 + 方法 + 规则」逐条写成 baseline（OBL ×7、NP ×2、REC ×2、DMI ×1，每条写了原因）。核对：排除文件清空时 99 条、构建失败；只关噪音时恰好剩这 12 条；完整排除文件下 0 条。
+- **Spotless**（`mvn -B spotless:check`）：palantir-java-format 2.103.0，主代码和测试。
+- **Ruff**（`ruff format --check api worker scripts`、`ruff check api worker scripts`）：`ruff.toml` 选 `E4,E7,E9,F,B,I`，py312、120 列，`src` 设为三个目录（同目录模块算第一方）。baseline 用 `per-file-ignores` 精确到文件：B023 在 `e2e.py`、`nginx_local_check.py`、`test_worker_reliability.py`（循环里定义、当场调用的闭包，误报），E741 在 `e2e.py`、`playback_live.py`，E731 在 `lifecycle_live.py`、`platform_live.py`。Ruff 0.17 自己的默认规则集在 CI 里只打印统计、写进步骤摘要，不失败：格式化和修复之后在 Linux 上是 159 条（BLE001 31、RUF059 22、RUF100 20、EXE002 18、SIM115 17、PLW1510 11 等；EXE002「有 shebang 但没有可执行位」只在 Linux 上看得到）。
+- **ESLint**（`npm run lint` = `eslint --max-warnings 0 .`）：create-vue 官方预设（`flat/essential` + `vueTsConfigs.recommended`），检查 26 个文件（`src` 下 23 个，加上 `env.d.ts`、`vite.config.ts`、`eslint.config.js`）；baseline 只有 Icon、Notice 两个组件名对 `vue/multi-word-component-names` 的豁免。
+- **JaCoCo**：只出报告，不卡。
+- 本地命令与 CI 相同，写在下面「检查」一节。
+- 和拍板前「计划」不同的一处：原计划把静态检查放在测试和构建之前「最先失败」，实际追加在每个 job 末尾，并且设成 `if: !cancelled()`。这样原有步骤的顺序和条件完全不变，测试结果总能看到；某个静态检查失败时，其余检查照常跑，一次看全。
+
+#### 门禁打开后的检查结果（对照「怎么算整体做完」）
+
+1. **工具配进仓库，本地命令与 CI 一致并写进 README**：配置见 `3d32531`，CI 见 `c1f395b`；本地命令写在「检查」一节，与 `ci.yml` 里的 `run:` 逐字相同。
+2. **先出问题清单，再按拍板开门禁**：问题清单见下面（拍板前、在 `b030c02` 上跑的）；拍板后按上表的顺序开门禁。
+3. **门禁打开后 CI 三个 job 绿，不退步**：
+   - CI 运行 46872213215（`c1f395b`，门禁刚打开）：vod-api、python、console 三个 job 都是 success。原有步骤（`mvn test`、MySQL 用例统计、JaCoCo、`contract_check + scripts/test_*.py`、`npm run build`（含 vue-tsc）、构建产物一致性）全部 success；新步骤 Spotless、SpotBugs、`ruff format --check`、`ruff check`、ESLint 全部 success。撤销反向验证之后的运行 46873997081（`3fc8db4`）：三个 job 同样全部 success，各步骤结论与上一次相同。链接：https://github.com/TinyPandar/drama-vod/actions/runs/46872213215
+   - 反向验证，CI 运行 46873301854（`99153e4`）：VodApplication 里一个没排版的方法和一处忽略 `String.trim()` 返回值，`jacoco_summary.py` 里一个没排版的字典，`check_format_only.py` 里一个未用的 `import shutil`，`session.ts` 里一个未用的 type import。结果 Spotless、SpotBugs、`ruff format --check`、`ruff check`、ESLint 五个步骤全部 failure（ESLint 的注解是 `'Ref' is defined but never used`）；`mvn test`、用例统计、Python 测试、build、产物一致性仍是 success，只报告的 Ruff 统计也是 success。本机同一组违规：SpotBugs 报 `High: Return value of String.trim() ignored … RV_RETURN_VALUE_IGNORED`，Spotless 报 `VodApplication.java had format violations`，Ruff 各报 1 条，ESLint 1 条。
+   - 不退步，本机前后对比（前 = `b030c02` / `9bf72a4`，后 = 格式化和手修之后）：
+     - vod-api `mvn -B test`（带 MySQL 8.4）：前后都是 38 个测试类、202 个用例，失败 0、错误 0、跳过 3（RedisPlayCounterTest，CI 里同样没有 Redis）；MysqlSemanticsTest 5、Phase5MysqlTest 4、Phase6MysqlTest 4、AssetLifecycleMysqlTest 3 都真跑、0 跳过。
+     - Python（3.12 容器，CI 同款循环）：前后都是 13 个脚本全部 exit 0、没有跳过：`contract_check.py`；`test_api_playback.py` 15、`test_dlq.py` 6、`test_fencing_mysql.py` 34（连 MySQL）、`test_output_gc.py` 9、`test_poster.py` 16（含真 ffmpeg）、`test_transcode_template.py` 3、`test_worker_fencing.py` 7、`test_worker_reliability.py` 49；`test_bridge.py`、`test_hls_verify.py`、`test_playback_contract.py`、`test_vod_client.py` 是逐条 check 的脚本，exit 0。另外在格式化提交 `49e1597` 上单独跑过一遍，同样全过。
+     - 控制台：`npm ci`、`npm run build`（`vue-tsc --noEmit && vite build`）通过，`nginx/html/vod-console/` 与提交的产物一致；`npm run lint` 通过。
+4. **JaCoCo 本地和 CI 都产出、不按百分比失败**：pom 里没有 `check` 目标，`jacoco_summary.py` 只在报告缺失时返回 2。CI 每次运行都上传 artifact `vod-api-jacoco`（`c1f395b` 上 623102 字节），notice 注解为「LINE 84.5%，BRANCH 65.9%，METHOD 88.0%」。本机格式化后：指令 84.9%（16755/19724）、分支 66.0%（1308/1981）、方法 88.3%（538/609）、类 97.1%（99/102），这四项与格式化前完全相同；行从 84.9%（2606/3070）变成 84.7%（2868/3387），因为同样的代码被折成了更多行。本机和 CI 的环境不同（JetBrains Runtime / Windows 与 Temurin / Ubuntu），数字略有出入，这里不拿两边比。
+5. **`docs/decisions.md` 补本轮决策**：新增「2026-12-02 Frank 拍板静态质量检测的四个未定项」一条，上一条原文没改。
+6. **不把 Compose live / `browser_check` 算进验收**：本轮没改 `compose-live.yml`；`browser_check.py` 只做了 Ruff 排版，没修脚本逻辑。Compose live 工作流在本分支的推送上照常触发，结果不计入：需求提交 `b030c02` 上已经是 failure（本轮任何改动之前），之后几次有的 failure、有的因为新推送被 cancelled。
+
+#### 没跑的 / 不计入
+
+- Compose live 工作流和 `browser_check.py`：按需求不计入，也没有去修。
+- CI 的日志正文和步骤摘要要登录才能下载，这里引用的 CI 结果来自公开接口：各步骤的结论、check-run 注解和 artifact 列表。
+- SpotBugs 不查测试代码（拍板决定；算上测试共 171 条）；`loadtest/` 不在 Ruff 范围内。
+- 本机 JDK 是 JetBrains Runtime 而不是 Temurin，以 CI 的 Temurin 21 结果为准。
+
+#### 问题清单（拍板前，在 `b030c02` 上跑的；业务代码与 `main` = `3c730db` 相同）
+
+规模：vod-api 主代码 67 个文件 7163 行、测试 44 个文件 5955 行；Python 在范围内的 `api/` `worker/` `scripts/` 共 44 个文件约 8600 行；控制台 `console/src` 23 个文件。
+
+**SpotBugs**（vod-api 主代码，effort=Max，threshold=Low 即全部优先级；不用改 pom）：
+
+```bash
+cd vod-api
+mvn -B compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:spotbugs \
+  -Dspotbugs.effort=Max -Dspotbugs.threshold=Low -Dspotbugs.xmlOutput=true   # 结果：target/spotbugsXml.xml
+```
+
+共 102 条：High 1、Medium 98、Low 3；按 SpotBugs 的 rank，99 条属于最轻的「of concern」(15–20)，3 条「troubling」(10–14)，没有「scary」「scariest」。默认阈值（Medium，`spotbugs:check` 默认就用它）下是 99 条。
+
+| 规则 | 条数 | 优先级 | 在哪 / 判断 |
+|---|---:|---|---|
+| EI_EXPOSE_REP2 | 78 | Medium | 39 个类的构造函数直接保存注入进来的可变对象（JdbcTemplate、MeterRegistry、配置对象等）。Spring 构造注入的固有写法，噪音 |
+| OBL_UNSATISFIED_OBLIGATION_EXCEPTION_EDGE | 7 | Medium（EXPERIMENTAL） | `jdbc.update(con -> { ps = con.prepareStatement(...); ps.setObject(...); return ps; }, keys)`：`setObject` 抛异常时 `ps` 没关。5 个 Service 的 `insert` + IdempotencyStore + OutboxWriter。连接归还 Hikari 时会关掉残留的 Statement，实际风险低 |
+| CT_CONSTRUCTOR_THROW | 6 | Medium | 构造函数里校验配置并抛异常（SecretGuard 3 个构造函数、PlaybackService、UploadPolicy、WebhookTargetPolicy），报的是 Finalizer 攻击，对 Spring 单例没有意义，噪音 |
+| EI_EXPOSE_REP | 3 | Medium | record 访问器直接返回可变字段：TemplateService.Template.updatedAt、PlayCounter.Snapshot.counts、WebhookTargetPolicy.Target.addresses |
+| REC_CATCH_EXCEPTION | 3 | 2 Medium、1 Low | try 里没有受检异常却 `catch (Exception)`：RabbitTranscodePublisher.publish、LiveWebhookIo.post、AdminJwt.parse，都是有意兜底 |
+| NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE | 2 | Medium | JobMetrics.refresh 里 `queryForObject` 的返回值没判空；查的是 `COUNT(*)` 和 `CURRENT_TIMESTAMP`，实际不会是 null |
+| DMI_RANDOM_USED_ONLY_ONCE | 1 | **High** | SecretGuard.randomAdminSecret 里 `new SecureRandom().nextBytes(...)`，对 SecureRandom 是误报 |
+| BC_UNCONFIRMED_CAST_OF_RETURN_VALUE | 1 | Low | LiveWebhookIo 把 `SSLSocketFactory.createSocket` 的返回值转成 SSLSocket，误报 |
+| DE_MIGHT_IGNORE | 1 | Low | RabbitTranscodePublisher.closeQuietly 有意吞异常 |
+
+判断：没有发现需要马上改的真 bug。87 条（EI_EXPOSE_REP / REP2、CT_CONSTRUCTOR_THROW）是 Spring 项目的已知噪音；剩下 Medium 及以上 12 条（OBL 7、REC 2、NP 2、DMI 1）原因见表。把测试代码也算进去（`-Dspotbugs.includeTests=true`）共 171 条，多出的 69 条都在测试里，不建议纳入。
+
+**Spotless**（vod-api 主代码 + 测试，111 个 Java 文件 13229 行）：
+
+现状是 4 空格缩进，没有 tab、行尾空白和通配 import；1343 行（10%）超过 100 列，522 行（4%）超过 120 列；import 是 IntelliJ 默认分组（第三方在前、`java.*` 在后）。在临时副本的 pom 里分别配四种风格跑 `mvn -B spotless:apply`，`git diff --shortstat`：
+
+| 风格 | 改动 |
+|---|---|
+| A google-java-format GOOGLE（2 空格、100 列） | 111 个文件，+13479 / −10427 |
+| B google-java-format AOSP（4 空格、100 列） | 105 个文件，+6870 / −3200 |
+| C palantir-java-format（4 空格、120 列） | 100 个文件，+4224 / −2128 |
+| D 只做卫生：删无用 import、按现有分组排 import、去行尾空白、文件末尾换行 | 5 个文件，+12 / −12（都是个别文件 import 顺序不一致） |
+
+**Ruff**（`api/` `worker/` `scripts/`，44 个文件）：
+
+注意 Ruff 0.17 的默认规则集已经不是以前的 `E4,E7,E9,F`，而是约 400 条（含 B、UP、SIM、RUF、PL*、FURB 等）。
+
+```bash
+ruff check --isolated --target-version py312 --statistics api worker scripts                       # Ruff 0.17 默认集
+ruff check --isolated --target-version py312 --select E4,E7,E9,F --statistics api worker scripts   # 经典最小集
+ruff format --isolated --target-version py312 --line-length 120 --check api worker scripts
+```
+
+| 规则集 | 命中 | 可安全自动修 |
+|---|---:|---:|
+| 经典 `E4,E7,E9,F` | 59（E401 一行多个 import 39、F401 7、E741 3、E731 3、E701 3、E702 3、F841 1） | 46 |
+| `E4,E7,E9,F,B` | 69 | 46 |
+| `E4,E7,E9,F,B,I` | 110 | 87 |
+| Ruff 0.17 默认集 | 192（api 22、worker 20、scripts 150） | 75 |
+| 宽口径 `E,W,F,I,B,UP,SIM,C4,RUF`（120 列） | 1758，其中 RUF001/002/003 共 1420 条全是中文全角标点，E501 156 条 | 100 |
+
+默认集前几名：I001 import 未排序 41、BLE001 `except Exception` 33、RUF059 解包后没用的变量 22、RUF100 多余的 noqa 20、SIM115 `open` 不在 `with` 里 17、PLW1510 `subprocess.run` 没写 `check` 11、ISC004 9、F401 未用 import 7、B023 闭包引用循环变量 5。
+
+值得看一眼的：F401 7 处（`api/common.py`、`worker/common.py` 的 `logging`，`api/main.py` 的 `os`，`worker/worker.py` 的 `updates_episode`，scripts 里 3 处）；F841 1 处（`scripts/console_live.py` 的 `side`）；B023 5 处逐个看过，都是循环里定义、当场调用的闭包，是误报。`loadtest/`（plan/capacity 新加，不在本轮范围）默认集 11 条。
+
+`ruff format`：120 列时 43 个文件要改，+2520 / −878；88 列（Ruff 默认）44 个文件，+5340 / −1443。先 `ruff format`（120 列）再做安全自动修之后，`E4,E7,E9,F,B,I` 剩 17 条：B023 5（误报）、B904 5（`except` 里重新 raise 没带 `from`；`api/main.py` 3、`worker/worker.py` 2）、E741 3、E731 3、F841 1。
+
+**ESLint**（`console/src`，23 个文件；在临时副本里装 ESLint，分别跑四套组合）：
+
+```js
+// eslint.config.js 的形状；四套组合只换 pluginVue.configs[...] 和 vueTsConfigs.xxx
+import pluginVue from 'eslint-plugin-vue'
+import { defineConfigWithVueTs, vueTsConfigs } from '@vue/eslint-config-typescript'
+export default defineConfigWithVueTs(
+  { files: ['src/**/*.{ts,vue}'] },
+  pluginVue.configs['flat/essential'],
+  vueTsConfigs.recommended,
+)
+```
+
+| 组合 | error | warning | 主要内容 |
+|---|---:|---:|---|
+| E1 `flat/essential` + `recommended`（create-vue 官方脚手架同款） | 4 | 0 | vue/multi-word-component-names 2（Icon、Notice）、no-unused-vars 1（UsageView 导入了 StatusBadge 没用）、no-unused-expressions 1（`session.ts` 把三元表达式当语句写） |
+| E4 `flat/essential` + `recommendedTypeChecked`（类型感知） | 31 | 0 | 上面 4 条 + no-floating-promises 23、restrict-template-expressions 2、no-base-to-string 1、only-throw-error 1 |
+| E2 `flat/recommended` + `recommendedTypeChecked` | 31 | 1101 | 多出的 1101 条全是模板排版（singleline-html-element-content-newline 512、max-attributes-per-line 505 等），865 条可自动修 |
+| E3 `flat/recommended` + `strictTypeChecked` | 102 | 1101 | restrict-template-expressions 升到 58 条，另有 no-unnecessary-condition 5、no-non-null-assertion 5 等 |
+
+no-floating-promises 23 条逐个看过：都是 `run(async () => …)`、`load()` 这种不 await 的调用，`useAction().run` 内部已经 catch 并把错误显示出来，是有意「发出去不等」，不是漏处理；修法是前面加 `void`。
+
+**JaCoCo**（vod-api，带 MySQL 8.4，与 CI 同口径）：行 84.9%（2606/3070）、分支 66.0%（1308/1981）、方法 88.3%（538/609）、类 97.1%（99/102）。最低的两个包：`vod/template` 行 28.3% / 分支 7.3%，`vod/storage` 行 33.1% / 分支 8.6%。只作现状记录，不设门槛。
+
+#### JaCoCo 只出报告（`0dc41f3`，拍板前提交）
+
+- `vod-api/pom.xml` 加 jacoco-maven-plugin 0.8.16：`prepare-agent` + 绑在 `test` 阶段的 `report`；故意不配 `check` 目标，覆盖率多少都不会让构建失败。
+- `scripts/jacoco_summary.py`：读 `jacoco.xml`，打印总数和按包的行 / 分支覆盖率，在 GitHub Actions 里同时写进步骤摘要；只在报告文件不存在时返回 2（说明构建没接上 JaCoCo），其余情况都返回 0。
+- `.github/workflows/ci.yml` 的 vod-api job：原有的 `mvn -B test`、用例统计、失败时上传 surefire 报告都没动；在用例统计之后加「JaCoCo 覆盖率摘要」和「上传 JaCoCo 报告」（artifact `vod-api-jacoco`）。
+
+本地跑法与 CI 相同：
+
+```bash
+cd vod-api
+# 与 CI 一样接 MySQL；不设这三个变量时 MySQL 用例跳过，其余照跑
+export VOD_TEST_MYSQL_URL=jdbc:mysql://127.0.0.1:<端口> VOD_TEST_MYSQL_USER=root VOD_TEST_MYSQL_PASSWORD=<一次性测试口令>
+mvn -B test                                    # 报告：vod-api/target/site/jacoco/index.html
+cd .. && python3 scripts/jacoco_summary.py vod-api/target/site/jacoco/jacoco.xml
+```
+
+本机结果（2026-12-02，MySQL 8.4 一次性容器）：`mvn -B test` BUILD SUCCESS，日志里有 `jacoco:0.8.16:prepare-agent` 和 `jacoco:0.8.16:report`；38 个测试类 202 个用例，失败 0、错误 0、跳过 3（RedisPlayCounterTest，CI 里同样没有 Redis）；MysqlSemanticsTest 5、Phase5MysqlTest 4、Phase6MysqlTest 4、AssetLifecycleMysqlTest 3 都真跑、0 跳过；`jacoco_summary.py` 输出上面那组覆盖率，退出码 0；给一个不存在的路径时退出码 2。改动前同一台机器只用 H2 跑：202 个用例，跳过 34，失败 0。
+
+#### 四项方案（拍板前写的；2026-12-02 Frank 拍板，都选甲）
+
+**1. ESLint 用哪套预设**
+
+- 甲（推荐）：E1，create-vue 官方脚手架同款，只查正确性，不管模板排版。现有 4 条的处理：删掉 UsageView 里没用的 import；`session.ts` 的三元改成 if / else；Icon、Notice 两个组件名在配置里对 multi-word 规则豁免（改名要牵动所有引用，不值得）。
+  - 利：改动小（4 处），和 Vue 官方默认一致，以后升级跟着官方走；不读类型信息，快。
+  - 弊：抓不到 Promise 未处理、throw 非 Error 这类需要类型信息的问题。
+  - 影响面：`console/package.json` 加 4 个 devDependency（eslint、eslint-plugin-vue、typescript-eslint、@vue/eslint-config-typescript）和 `lint` 脚本，新增 `console/eslint.config.js`；改 2 个源码文件，可能要重新构建并提交 `nginx/html/vod-console/`（CI 的产物一致性检查会把关）。
+- 乙：E4，在甲的基础上加 typescript-eslint 的类型感知 recommended。
+  - 利：能抓 floating promise、模板字符串里塞对象、throw 字符串这类真问题。
+  - 弊：现有 31 条，其中 23 条 no-floating-promises 是有意不等待，要逐处加 `void`（十几个 `.vue` 文件、约 25 行机械改动）或先记 baseline；lint 要读 tsconfig，比甲慢（本机 23 个文件：甲约 3.1 秒，乙约 4.7 秒）。
+- 不推荐：`flat/recommended`（E2 / E3）。多出来的 1101 条全是模板排版，等于把刚改版完的控制台模板整体重排一遍，diff 很难审，而且不是 bug。
+- 怎么验证：`npm run lint` 退出码 0；`npm run build`（含 `vue-tsc --noEmit`）照常通过；构建产物与提交一致；临时加一个未使用的 import，`npm run lint` 和 CI 的 console job 必须变红，验证完撤掉。
+
+**2. Spotless 用哪种排版风格**
+
+- 甲（推荐）：palantir-java-format（4 空格、120 列，对 lambda 和链式调用友好）。
+  - 利：在真正的自动排版器里改动最小（100 个文件 +4224 / −2128）；缩进与现有一致，120 列能容下现有 96% 的行；以后不再讨论格式，`spotless:apply` 一键对齐。
+  - 弊：一次性大 diff；import 会合成一组按字母排（`java.*` 排进第三方中间），几乎每个文件的 import 段都会变；以后从旧 `main` 拉出的分支合并时会有格式冲突（目前其他 `plan/*` 都已合并，风险小）。
+- 乙：只做卫生（上表 D）：removeUnusedImports + 按现有分组排 import + 去行尾空白 + 文件末换行。
+  - 利：几乎零 diff（5 个文件 ±12 行），马上能开门禁，不碰任何代码布局。
+  - 弊：不统一排版，长行、参数换行继续各写各的；和「用 Spotless 做自动排版」的初衷比只做了一小半。
+- 丙：google-java-format AOSP（4 空格、100 列）：+6870 / −3200，比甲大六成，100 列会把现有长行折得更碎。
+- 不推荐：google-java-format GOOGLE（2 空格）：+13479 / −10427，几乎每一行都改缩进。
+- 怎么验证：格式化后 `mvn -B test`（带 MySQL）全绿；`spotless:check` 通过；再跑一遍 `spotless:apply` 没有新 diff；另用脚本比较格式化前后每个文件「去掉所有空白、import 行排序之后」的内容完全一致，证明只动了排版。
+
+**3. 第一轮大量自动格式化怎么分提交**
+
+- 甲（推荐）：按「配置 → 纯格式化 → 小修 → 开门禁」拆，每种格式化单独一个提交：
+  1. 配置：SpotBugs / Spotless / Ruff / ESLint 的配置和 CI 步骤，门禁先不开，不改任何源码。
+  2. `spotless:apply` 的结果，只有 `vod-api/src` 的排版；提交信息写明命令和格式化器版本。
+  3. `ruff format` 的结果，只有排版。
+  4. Ruff 安全自动修（`ruff check --fix`，不带 `--unsafe-fixes`）：排 import、删未用 import 等。和 3 分开，因为它会删代码行。
+  5. 手工小修（ESLint 4 处、Ruff 剩下要改的几处），逐条可审。
+  6. `.git-blame-ignore-revs` 记下 2、3、4 的 SHA，GitHub 和 `git blame --ignore-revs-file` 会跳过它们。
+  7. 开门禁（只改 CI 和配置）。
+  - 利：每个提交只有一种性质，审格式化提交只需确认「只有排版」；blame 不被格式化污染。
+  - 弊：提交多（约 7 个）。
+- 乙：按目录 / 包拆格式化（例如 vod-api 按 18 个包各一条）。
+  - 利：单个 diff 小。
+  - 弊：总行数不变，审查量没少；中间是半格式化状态，门禁只能等最后一个才开；blame-ignore 要记很多条。
+- 丙：每个工具一条「配置 + 格式化 + 开门禁」。
+  - 利：提交少，每个提交自身就是绿的。
+  - 弊：配置改动淹没在几千行格式化里，不好审；违背「格式化单独可审查」。
+- 怎么验证（甲）：在每个格式化提交上重跑对应格式化器无新 diff；`git show --stat` 只涉及源码文件；上一项的「去空白后一致」脚本；在该提交上跑 `mvn -B test` 和 `scripts/test_*.py` 不退步。
+- 附带一个子问题：`ruff format` 行宽。推荐 120（43 个文件 +2520 / −878，与 Java 侧甲方案一致）；Ruff 默认的 88 改动翻倍（+5340 / −1443）。
+
+**4. 哪些规则立刻让 CI 失败，哪些先记 baseline**
+
+记 baseline 的手段：SpotBugs 没有内置 baseline，用 exclude 过滤文件按「类 + 方法 + 规则」精确列出；Ruff 用 `per-file-ignores` 或 `--add-noqa`；ESLint 10 自带 `--suppress-all`（生成 `eslint-suppressions.json`）。
+
+- 甲（推荐）：噪音规则关掉，小存量当轮清零，剩下的精确记 baseline，新增一律失败。
+  - SpotBugs：`spotbugs:check` 立刻卡，只查主代码，threshold=Medium、effort=Max。exclude 文件全局关掉 EI_EXPOSE_REP、EI_EXPOSE_REP2、CT_CONSTRUCTOR_THROW（87 条，写明原因）；其余 12 条按「类 + 方法 + 规则」逐条写进 exclude 文件当 baseline，不借机改业务代码。之后任何新的 Medium 及以上命中都让 CI 失败。
+  - Spotless：格式化提交之后 `spotless:check` 立刻卡。
+  - Ruff：`E4,E7,E9,F,B,I` 和 `ruff format --check` 立刻卡。格式化与安全自动修之后剩的 17 条里，F841 1 条和 B904 5 条（加 `from`，只改异常链、不改行为）建议小修，也可以记 baseline，由你定；B023 5 条误报和 E741 / E731 6 条用 `per-file-ignores` 精确到文件记 baseline。Ruff 0.17 默认集里的其他规则（BLE001、SIM115、PLW1510 等）在 CI 里只打印统计、不失败；RUF001/002/003（中文全角标点）和 E501（交给 `ruff format`）关掉。
+  - ESLint：按第 1 项选定的预设，修完现有命中后以 `--max-warnings 0` 立刻卡。
+  - JaCoCo：不卡。
+  - 利：门禁马上起作用，噪音不会让人习惯性无视红灯；baseline 很小，每条都能对上具体位置。
+  - 弊：本轮要动少量源码（Ruff 安全自动修、ESLint 4 处等），都放在单独的提交里。
+- 乙：所有工具立刻按全量规则卡，现有命中全部记 baseline。SpotBugs exclude 列全部 99 条；Ruff 默认集 192 条用 `--add-noqa`（给约 40 个文件加 `# noqa` 注释）；ESLint `--suppress-all`。
+  - 利：一步到位，现有代码一行逻辑不动。
+  - 弊：87 条 Spring 噪音被当成「债」长期挂着；`noqa` 注释散在源码里；baseline 很少会自己缩小。
+- 丙：本轮只报告、不卡（各工具 `--exit-zero` / `failOnError=false`，结果写进步骤摘要），下一轮再定。
+  - 利：零风险。
+  - 弊：没达成「补上门禁」的目标，报告容易没人看。
+- 怎么验证：门禁打开后 CI 三个 job 绿；每个门禁做一次反向验证（临时加一个违规：Python 未用的 import、TS 未用的 import、Java 里一行没格式化的代码、一个新的 SpotBugs Medium 问题，例如忽略 `String.trim()` 的返回值），确认对应步骤变红，再撤掉；baseline 文件里每一条都能对上本节清单里的位置。
+
 ## 分支方案：容量与性能（`plan/capacity`）
 
 本分支：`plan/capacity`，基线 `main` = `0f66e72`（路线 A、B、C 已于 2026-11-21 按顺序快进合并）。本节只写需求，实现说明写在本节后面，不要改需求原文。决策记录见 [docs/decisions.md](docs/decisions.md) 2026-11-21 一条。
@@ -1640,7 +1950,7 @@ docker compose --profile obs up -d prometheus
 
 需要整套 Compose 栈的脚本由 `.github/workflows/compose-live.yml` 跑，见上文「路线 A」。
 
-CI（`.github/workflows/ci.yml`）在 push 到任意分支、向 `main` 提 PR 时自动跑，三个 job 并行：`vod-api` 用 `mysql:8.4` 服务容器跑 `mvn -B test`（H2 用例和 `MysqlSemanticsTest`、`Phase5MysqlTest`、`Phase6MysqlTest` 一起跑，MySQL 用例缺失或被跳过算失败）；`python` 跑 `contract_check.py` 和全部 `scripts/test_*.py`（`test_fencing_mysql.py` 连服务容器，任何脚本非零退出或出现 skipped 算失败）；`console` 跑 `npm ci && npm run build`，并检查提交的 `nginx/html/vod-console/` 产物没过期。CI **不跑**需要整套 Compose 的脚本（`e2e.py`、`*_live.py`、`fault_inject.py`、`kill_recover_submit.py`、`browser_check.py`、`nginx_local_check.py`），也不发布、不部署、不用 secrets。
+CI（`.github/workflows/ci.yml`）在 push 到任意分支、向 `main` 提 PR 时自动跑，三个 job 并行：`vod-api` 用 `mysql:8.4` 服务容器跑 `mvn -B test`（H2 用例和 `MysqlSemanticsTest`、`Phase5MysqlTest`、`Phase6MysqlTest` 一起跑，MySQL 用例缺失或被跳过算失败）；`python` 跑 `contract_check.py` 和全部 `scripts/test_*.py`（`test_fencing_mysql.py` 连服务容器，任何脚本非零退出或出现 skipped 算失败）；`console` 跑 `npm ci && npm run build`，并检查提交的 `nginx/html/vod-console/` 产物没过期。`plan/quality-ci` 起每个 job 末尾追加静态检查（下面「静态检查」），`mvn test` 同时出 JaCoCo 覆盖率报告（只报告，不设门槛）。CI **不跑**需要整套 Compose 的脚本（`e2e.py`、`*_live.py`、`fault_inject.py`、`kill_recover_submit.py`、`browser_check.py`、`nginx_local_check.py`），也不发布、不部署、不用 secrets。
 
 ```bash
 python scripts/contract_check.py
@@ -1663,7 +1973,24 @@ MYSQL_HOST=127.0.0.1 MYSQL_USER=root MYSQL_PASSWORD=<root 口令> python scripts
 python scripts/fault_inject.py
 ```
 
-Java 控制面测试：在 `vod-api/` 下运行 `mvn test`（需要 Java 21 和 Maven）。控制台生产构建：在 `console/` 下运行 `npm ci && npm run build`。
+Java 控制面测试：在 `vod-api/` 下运行 `mvn test`（需要 Java 21 和 Maven），覆盖率报告在 `vod-api/target/site/jacoco/index.html`，`python scripts/jacoco_summary.py` 打印摘要。控制台生产构建：在 `console/` 下运行 `npm ci && npm run build`。
+
+静态检查（`plan/quality-ci`），命令与 CI 相同，在仓库根目录跑；配置和 baseline 见 `vod-api/pom.xml`、`vod-api/spotbugs-exclude.xml`、`ruff.toml`、`console/eslint.config.js`：
+
+```bash
+# vod-api：排版（palantir-java-format）和 SpotBugs；排版不对时 mvn spotless:apply 自动改
+(cd vod-api && mvn -B spotless:check && mvn -B compile spotbugs:check)
+# Python：Ruff 版本固定在 requirements-lint.txt；排版不对时 ruff format api worker scripts 自动改
+python -m pip install -r requirements-lint.txt
+ruff format --check api worker scripts
+ruff check api worker scripts
+# 只报告：Ruff 自己的默认规则集（CI 写进步骤摘要，不失败）
+ruff check --isolated --config 'src = ["api", "worker", "scripts"]' --target-version py312 --line-length 120 --exit-zero --statistics api worker scripts
+# 控制台：ESLint，有警告也算失败；vue-tsc 仍在 npm run build 里
+(cd console && npm ci && npm run lint)
+```
+
+格式化提交登记在 `.git-blame-ignore-revs`，本地 `git config blame.ignoreRevsFile .git-blame-ignore-revs` 后 `git blame` 会跳过它们。
 
 旧 Demo e2e 覆盖上传、转码、播放签名和付费集播放。轻量脚本覆盖接口契约、Core/旧 Worker 路由隔离、半成品 HLS 拒绝和 API 适配器请求。Core 仍在演进中，启动 Compose 栈不等同于完成浏览器到 Core 的端到端验收。
 

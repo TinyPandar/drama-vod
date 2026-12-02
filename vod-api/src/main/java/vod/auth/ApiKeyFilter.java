@@ -4,16 +4,15 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Component;
-import org.springframework.web.filter.OncePerRequestFilter;
-import vod.ratelimit.RateLimiter;
-
 import java.io.IOException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+import vod.ratelimit.RateLimiter;
 
 @Component
 public class ApiKeyFilter extends OncePerRequestFilter {
@@ -34,9 +33,12 @@ public class ApiKeyFilter extends OncePerRequestFilter {
         // /api/v1/qoe 用 body 里的 Core 播放 token 鉴权（sendBeacon 不能带头），见 vod.qoe.QoeController。
         // /api/v1/admin/** 由 Spring Security + 管理端 JWT 鉴权（vod.admin.AdminSecurityConfig），租户 Key 在那里无效。
         // 路线 C：/api/v1/native-hls/** 用 query 里的 Core 播放 token 鉴权（原生 HLS 播放器加不了头），见 vod.media.NativeHlsController。
-        return !path.startsWith("/api/v1/") || path.equals("/api/v1/healthz") || path.equals("/api/v1/qoe")
+        return !path.startsWith("/api/v1/")
+                || path.equals("/api/v1/healthz")
+                || path.equals("/api/v1/qoe")
                 || path.startsWith(vod.media.NativeHlsController.PATH)
-                || path.startsWith("/api/v1/admin/") || path.equals("/api/v1/admin");
+                || path.startsWith("/api/v1/admin/")
+                || path.equals("/api/v1/admin");
     }
 
     @Override
@@ -59,10 +61,12 @@ public class ApiKeyFilter extends OncePerRequestFilter {
                             + "AND COALESCE(t.status, 'ACTIVE') = 'ACTIVE'",
                     (rs, n) -> {
                         Timestamp expires = rs.getTimestamp(3);
-                        return Map.entry(new TenantPrincipal(rs.getLong(1), rs.getString(2)),
+                        return Map.entry(
+                                new TenantPrincipal(rs.getLong(1), rs.getString(2)),
                                 expires == null ? Long.MAX_VALUE : expires.getTime());
                     },
-                    hash, Timestamp.from(Instant.now()));
+                    hash,
+                    Timestamp.from(Instant.now()));
             if (rows.isEmpty()) {
                 denied(response);
                 return;
@@ -84,7 +88,8 @@ public class ApiKeyFilter extends OncePerRequestFilter {
         String header = request.getHeader("X-Api-Key");
         if (header != null && !header.isBlank()) return header.trim();
         String auth = request.getHeader("Authorization");
-        if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7)) return auth.substring(7).trim();
+        if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7))
+            return auth.substring(7).trim();
         return null;
     }
 

@@ -1,6 +1,8 @@
 package vod.key;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Instant;
+import java.util.Map;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -12,9 +14,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import vod.media.CorePlayToken;
 import vod.security.SecretGuard;
-
-import java.time.Instant;
-import java.util.Map;
 
 /**
  * Core 加密资产的 key 接口：GET /keys/v1/{asset_id}。不在 /api/v1 下，不走 ApiKeyFilter，凭 Core 播放 token。
@@ -40,24 +39,31 @@ public class KeyController {
     }
 
     @GetMapping("/keys/v1/{assetId}")
-    public ResponseEntity<?> key(@PathVariable long assetId,
-                                 @RequestParam(value = "token", required = false) String token,
-                                 @RequestHeader(value = "Authorization", required = false) String authorization) {
+    public ResponseEntity<?> key(
+            @PathVariable long assetId,
+            @RequestParam(value = "token", required = false) String token,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
         String raw = token != null && !token.isBlank() ? token.trim() : bearer(authorization);
-        var claims = CorePlayToken.verify(raw, secrets.playTokenSecret(), Instant.now().getEpochSecond(), 0);
+        var claims = CorePlayToken.verify(
+                raw, secrets.playTokenSecret(), Instant.now().getEpochSecond(), 0);
         if (claims == null || claims.assetId() != assetId || !servable(claims.tenantId(), assetId)) {
             return deny(401, "denied", "invalid or expired play token");
         }
         var key = keys.contentKey(assetId);
         if (key.isEmpty()) return deny(404, "not_found", "key not found");
         count("ok");
-        return ResponseEntity.ok().cacheControl(NO_STORE).contentType(MediaType.APPLICATION_OCTET_STREAM).body(key.get());
+        return ResponseEntity.ok()
+                .cacheControl(NO_STORE)
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .body(key.get());
     }
 
     /** 资产存在、属于 token 的租户、加密且 READY。 */
     private boolean servable(long tenantId, long assetId) {
-        var rows = jdbc.query("SELECT tenant_id, status, encrypted FROM vod_media_asset WHERE id = ?",
-                (rs, n) -> rs.getLong("tenant_id") == tenantId && "READY".equals(rs.getString("status"))
+        var rows = jdbc.query(
+                "SELECT tenant_id, status, encrypted FROM vod_media_asset WHERE id = ?",
+                (rs, n) -> rs.getLong("tenant_id") == tenantId
+                        && "READY".equals(rs.getString("status"))
                         && rs.getInt("encrypted") == 1,
                 assetId);
         return !rows.isEmpty() && rows.get(0);

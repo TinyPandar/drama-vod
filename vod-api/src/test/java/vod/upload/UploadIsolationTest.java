@@ -1,7 +1,22 @@
 package vod.upload;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,32 +31,28 @@ import vod.job.RecordingPublisher;
 import vod.storage.MemoryStorage;
 import vod.webhook.FakeWebhookIo;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class UploadIsolationTest {
-    @Autowired MockMvc mvc;
-    @Autowired JdbcTemplate jdbc;
-    @Autowired MemoryStorage storage;
-    @Autowired RecordingPublisher publisher;
-    @Autowired OutboxPublisher outboxPublisher;
-    @Autowired FakeWebhookIo webhooks;
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    MemoryStorage storage;
+
+    @Autowired
+    RecordingPublisher publisher;
+
+    @Autowired
+    OutboxPublisher outboxPublisher;
+
+    @Autowired
+    FakeWebhookIo webhooks;
+
     private final ObjectMapper json = new ObjectMapper();
 
     @BeforeEach
@@ -57,10 +68,16 @@ class UploadIsolationTest {
         jdbc.update("DELETE FROM vod_api_credential");
         jdbc.update("DELETE FROM vod_tenant");
         jdbc.update("INSERT INTO vod_tenant(id, name) VALUES (1, 'A'), (2, 'B')");
-        jdbc.update("INSERT INTO vod_api_credential(tenant_id, key_hash, scopes) VALUES (?,?,?)",
-                1, ApiKeys.sha256("key-a"), "upload,asset");
-        jdbc.update("INSERT INTO vod_api_credential(tenant_id, key_hash, scopes) VALUES (?,?,?)",
-                2, ApiKeys.sha256("key-b"), "upload,asset");
+        jdbc.update(
+                "INSERT INTO vod_api_credential(tenant_id, key_hash, scopes) VALUES (?,?,?)",
+                1,
+                ApiKeys.sha256("key-a"),
+                "upload,asset");
+        jdbc.update(
+                "INSERT INTO vod_api_credential(tenant_id, key_hash, scopes) VALUES (?,?,?)",
+                2,
+                ApiKeys.sha256("key-b"),
+                "upload,asset");
         publisher.messages.clear();
         publisher.result = true;
         webhooks.signatures.clear();
@@ -89,9 +106,11 @@ class UploadIsolationTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_job", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_outbox", Integer.class));
         String payload = jdbc.queryForObject("SELECT payload FROM vod_outbox", String.class);
-        org.junit.jupiter.api.Assertions.assertTrue(payload.contains("\"origin\":\"core\"") || payload.contains("\"origin\": \"core\""));
+        org.junit.jupiter.api.Assertions.assertTrue(
+                payload.contains("\"origin\":\"core\"") || payload.contains("\"origin\": \"core\""));
         assertEquals(1, publisher.messages.size());
-        org.junit.jupiter.api.Assertions.assertTrue(publisher.messages.get(0).contains("\"origin\":\"core\"") || publisher.messages.get(0).contains("\"origin\": \"core\""));
+        org.junit.jupiter.api.Assertions.assertTrue(publisher.messages.get(0).contains("\"origin\":\"core\"")
+                || publisher.messages.get(0).contains("\"origin\": \"core\""));
         assertEquals("PUBLISHED", jdbc.queryForObject("SELECT status FROM vod_outbox", String.class));
         mvc.perform(get("/api/v1/usage").header("X-Api-Key", "key-a"))
                 .andExpect(status().isOk())
@@ -101,11 +120,16 @@ class UploadIsolationTest {
                 .andExpect(jsonPath("$.transcode_jobs").value(0));
 
         // 会话已 COMPLETED：同一 Idempotency-Key 重放返回原资产，但不再签发 put_url（Phase 3 第 9 项）。
-        String replay = mvc.perform(post("/api/v1/uploads").header("X-Api-Key", "key-a").header("Idempotency-Key", "up-1")
-                        .contentType("application/json").content("{}"))
+        String replay = mvc.perform(post("/api/v1/uploads")
+                        .header("X-Api-Key", "key-a")
+                        .header("Idempotency-Key", "up-1")
+                        .contentType("application/json")
+                        .content("{}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.put_url").doesNotExist())
-                .andReturn().getResponse().getContentAsString();
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
         assertEquals(assetId, json.readTree(replay).get("asset_id").asLong());
     }
 
@@ -142,8 +166,12 @@ class UploadIsolationTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_job", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_outbox", Integer.class));
         assertEquals("PUBLISHED", jdbc.queryForObject("SELECT status FROM vod_outbox", String.class));
-        assertEquals("COMPLETED", jdbc.queryForObject("SELECT status FROM vod_upload_session WHERE id = ?", String.class, sessionId));
-        assertEquals(1, jdbc.queryForObject("SELECT transcode_jobs FROM vod_usage_daily WHERE tenant_id = 1", Integer.class));
+        assertEquals(
+                "COMPLETED",
+                jdbc.queryForObject("SELECT status FROM vod_upload_session WHERE id = ?", String.class, sessionId));
+        assertEquals(
+                1,
+                jdbc.queryForObject("SELECT transcode_jobs FROM vod_usage_daily WHERE tenant_id = 1", Integer.class));
         assertEquals(1, publisher.messages.size());
     }
 
@@ -216,14 +244,20 @@ class UploadIsolationTest {
 
     @Test
     void webhookRejectsPrivateUrlAndHidesOtherTenant() throws Exception {
-        mvc.perform(post("/api/v1/webhooks").header("X-Api-Key", "key-a")
-                        .contentType("application/json").content("{\"url\":\"https://127.0.0.1/hook\"}"))
+        mvc.perform(post("/api/v1/webhooks")
+                        .header("X-Api-Key", "key-a")
+                        .contentType("application/json")
+                        .content("{\"url\":\"https://127.0.0.1/hook\"}"))
                 .andExpect(status().isBadRequest());
-        String created = mvc.perform(post("/api/v1/webhooks").header("X-Api-Key", "key-a")
-                        .contentType("application/json").content("{\"url\":\"https://hooks.example.com/vod\"}"))
+        String created = mvc.perform(post("/api/v1/webhooks")
+                        .header("X-Api-Key", "key-a")
+                        .contentType("application/json")
+                        .content("{\"url\":\"https://hooks.example.com/vod\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.secret").isNotEmpty())
-                .andReturn().getResponse().getContentAsString();
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
         org.junit.jupiter.api.Assertions.assertTrue(created.contains("secret"));
         mvc.perform(get("/api/v1/webhooks").header("X-Api-Key", "key-a"))
                 .andExpect(status().isOk())
@@ -234,18 +268,27 @@ class UploadIsolationTest {
     }
 
     private JsonNode open(String key, String idempotency) throws Exception {
-        var req = post("/api/v1/uploads").header("X-Api-Key", key).contentType("application/json").content("{}");
+        var req = post("/api/v1/uploads")
+                .header("X-Api-Key", key)
+                .contentType("application/json")
+                .content("{}");
         if (idempotency != null) req.header("Idempotency-Key", idempotency);
-        String body = mvc.perform(req).andExpect(status().isOk())
+        String body = mvc.perform(req)
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.expires_in").value(900))
-                .andReturn().getResponse().getContentAsString();
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
         return json.readTree(body);
     }
 
     private JsonNode complete(String key, long sessionId) throws Exception {
-        String body = mvc.perform(post("/api/v1/uploads/" + sessionId + "/complete").header("X-Api-Key", key))
+        String body = mvc.perform(
+                        post("/api/v1/uploads/" + sessionId + "/complete").header("X-Api-Key", key))
                 .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
         return json.readTree(body);
     }
 }

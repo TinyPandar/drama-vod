@@ -1,13 +1,7 @@
 package vod.usage;
 
-import org.flywaydb.core.Flyway;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import javax.sql.DataSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -15,8 +9,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 /**
  * 真 MySQL 8.4 上跑 {@link PlayUsageFlushContract}，外加：两个 vod-api 实例同时写回同一个快照只算一次。
@@ -29,7 +28,8 @@ class PlayUsageFlusherMysqlTest extends PlayUsageFlushContract {
 
     static DriverManagerDataSource ds(String database) {
         String base = System.getenv("VOD_TEST_MYSQL_URL").replaceAll("/+$", "");
-        return new DriverManagerDataSource(base + "/" + database + "?allowPublicKeyRetrieval=true&useSSL=false",
+        return new DriverManagerDataSource(
+                base + "/" + database + "?allowPublicKeyRetrieval=true&useSSL=false",
                 System.getenv().getOrDefault("VOD_TEST_MYSQL_USER", "root"),
                 System.getenv().getOrDefault("VOD_TEST_MYSQL_PASSWORD", ""));
     }
@@ -61,16 +61,30 @@ class PlayUsageFlusherMysqlTest extends PlayUsageFlushContract {
         var b = new MemoryPlayCounter();
         a.put(snap);
         b.put(snap);
-        var fa = new PlayUsageFlusher(a, jdbc, new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds),
-                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), 86400);
-        var fb = new PlayUsageFlusher(b, jdbc, new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds),
-                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), 86400);
+        var fa = new PlayUsageFlusher(
+                a,
+                jdbc,
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+                86400);
+        var fb = new PlayUsageFlusher(
+                b,
+                jdbc,
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+                86400);
         var pool = Executors.newFixedThreadPool(2);
         var go = new CountDownLatch(1);
         try {
             List<Future<Long>> results = new ArrayList<>();
-            results.add(pool.submit(() -> { go.await(5, TimeUnit.SECONDS); return fa.flushOnce(); }));
-            results.add(pool.submit(() -> { go.await(5, TimeUnit.SECONDS); return fb.flushOnce(); }));
+            results.add(pool.submit(() -> {
+                go.await(5, TimeUnit.SECONDS);
+                return fa.flushOnce();
+            }));
+            results.add(pool.submit(() -> {
+                go.await(5, TimeUnit.SECONDS);
+                return fb.flushOnce();
+            }));
             go.countDown();
             long applied = 0;
             for (var f : results) applied += f.get(30, TimeUnit.SECONDS);

@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """实机验证核心 /api/v1：预签名上传、转码、签名播放、租户隔离、过期租约恢复。"""
-import hashlib, json, os, subprocess, time, urllib.error, urllib.request
+
+import hashlib
+import json
+import os
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
 import pymysql
 
 BASE = "http://nginx:8080"
@@ -31,24 +39,56 @@ def http(method, path, body=None, data=None, key=KEY):
 
 
 def db():
-    return pymysql.connect(host=os.environ["MYSQL_HOST"], user=os.environ["MYSQL_USER"],
-                           password=os.environ["MYSQL_PASSWORD"], database=os.environ["MYSQL_DB"],
-                           cursorclass=pymysql.cursors.DictCursor, autocommit=True)
+    return pymysql.connect(
+        host=os.environ["MYSQL_HOST"],
+        user=os.environ["MYSQL_USER"],
+        password=os.environ["MYSQL_PASSWORD"],
+        database=os.environ["MYSQL_DB"],
+        cursorclass=pymysql.cursors.DictCursor,
+        autocommit=True,
+    )
 
 
 def mp4(path, seconds):
-    subprocess.run([
-        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=30",
-        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", str(seconds),
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=720x1280:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            str(seconds),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            path,
+        ],
+        check=True,
+    )
 
 
 def upload(seconds, title):
     mp4(f"/tmp/{title}.mp4", seconds)
     status, opened = http("POST", "/api/v1/uploads", {"encrypted": False}, key=KEY)
     assert status == 200, (status, opened)
-    put = urllib.request.Request(opened["put_url"], data=open(f"/tmp/{title}.mp4", "rb").read(), method="PUT",
-                                 headers={"Content-Type": "video/mp4"})
+    put = urllib.request.Request(
+        opened["put_url"],
+        data=open(f"/tmp/{title}.mp4", "rb").read(),
+        method="PUT",
+        headers={"Content-Type": "video/mp4"},
+    )
     with urllib.request.urlopen(put, timeout=60) as resp:
         assert resp.status in (200, 204), resp.status
     return opened
@@ -79,8 +119,9 @@ def main():
     print("PASS core 转码 READY", asset, flush=True)
     status, play = http("GET", f"/api/v1/assets/{opened['asset_id']}/playback")
     assert status == 200 and play["master_url"].startswith("/hls/v1/"), (status, play)
-    decode = subprocess.run(["ffmpeg", "-v", "error", "-i", BASE + play["master_url"], "-f", "null", "-"],
-                            capture_output=True, text=True)
+    decode = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", BASE + play["master_url"], "-f", "null", "-"], capture_output=True, text=True
+    )
     assert decode.returncode == 0, decode.stderr[-400:]
     print("PASS core 签名播放可解码", play["master_url"], flush=True)
 
@@ -90,8 +131,10 @@ def main():
         c.execute("INSERT INTO vod_tenant(name, status) VALUES ('other', 'ACTIVE')")
         tenant_id = c.lastrowid
         # 重复运行时这把 Key 已经在了（挂在上一次建的租户上），照样是「别的租户」
-        c.execute("INSERT IGNORE INTO vod_api_credential(tenant_id, key_hash, scopes, status) VALUES (%s,%s,'*','ACTIVE')",
-                  (tenant_id, other_hash))
+        c.execute(
+            "INSERT IGNORE INTO vod_api_credential(tenant_id, key_hash, scopes, status) VALUES (%s,%s,'*','ACTIVE')",
+            (tenant_id, other_hash),
+        )
     conn.close()
     hidden, _ = http("GET", f"/api/v1/assets/{opened['asset_id']}", key=OTHER)
     assert hidden == 404, hidden
@@ -106,7 +149,8 @@ def main():
         c.execute(
             "INSERT INTO vod_transcode_job(tenant_id, asset_id, profile, status, attempts, locked_until, worker_id) "
             "VALUES (%s,%s,'ladder_v1','RUNNING',1, NOW() - INTERVAL 2 MINUTE, 'dead-worker')",
-            (tenant_id, stuck["asset_id"]))
+            (tenant_id, stuck["asset_id"]),
+        )
         job_id = c.lastrowid
     conn.close()
     print("LEASE_INSERTED", job_id, stuck["asset_id"], flush=True)

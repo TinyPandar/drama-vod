@@ -4,7 +4,14 @@
 会话 token：dsess1.<base64url(JSON{u, exp})>.<HMAC-SHA256 hex>，密钥 DEMO_SESSION_SECRET。
 它只是 Demo 业务的登录态，和 Core 的播放 token（vpt1.）、旧 Demo 的播放 token 都不通用。
 """
-import base64, hashlib, hmac, json, os, re, time
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
 
 PREFIX = "dsess1."
 ITERATIONS = 200_000
@@ -56,7 +63,7 @@ def verify_session(token, secret: bytes, now: float | None = None) -> int | None
     if not isinstance(token, str) or not token.startswith(PREFIX):
         return None
     try:
-        payload, sig = token[len(PREFIX):].split(".")
+        payload, sig = token[len(PREFIX) :].split(".")
         want = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, want):
             return None

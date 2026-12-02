@@ -1,13 +1,12 @@
 package vod.auth;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.LongSupplier;
 
 /**
  * plan/capacity：{@link ApiKeyFilter} 的进程内 Key 缓存（键 = Key 的 SHA-256，只缓存校验通过的结果）。
@@ -32,8 +31,9 @@ public class ApiKeyCache {
     private final Map<String, Entry> entries = new ConcurrentHashMap<>();
 
     @org.springframework.beans.factory.annotation.Autowired
-    public ApiKeyCache(@Value("${vod.auth.key-cache-ttl-ms:5000}") long ttlMillis,
-                       @Value("${vod.auth.key-cache-max-entries:10000}") int maxEntries) {
+    public ApiKeyCache(
+            @Value("${vod.auth.key-cache-ttl-ms:5000}") long ttlMillis,
+            @Value("${vod.auth.key-cache-max-entries:10000}") int maxEntries) {
         this(ttlMillis, maxEntries, System::currentTimeMillis);
     }
 
@@ -76,7 +76,7 @@ public class ApiKeyCache {
     public void invalidateTenant(long tenantId) {
         Runnable evict = () -> entries.values().removeIf(e -> e.principal().tenantId() == tenantId);
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            evict.run();  // 提交前也清一次，缩短窗口
+            evict.run(); // 提交前也清一次，缩短窗口
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {

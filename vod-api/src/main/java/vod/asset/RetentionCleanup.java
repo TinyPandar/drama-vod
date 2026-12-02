@@ -1,16 +1,15 @@
 package vod.asset;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Timestamp;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-
-import java.sql.Timestamp;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * 路线 B：几张只增不减的流水表按保留期删旧行。每张表每轮分批删，直到删完或到单轮上限。
@@ -36,12 +35,14 @@ public class RetentionCleanup {
     private final int maxBatches;
 
     /** 默认值只是开发默认，不是基准或承诺。 */
-    public RetentionCleanup(JdbcTemplate jdbc, MeterRegistry registry,
-                            @Value("${vod.retention.webhook-days:30}") long webhookDays,
-                            @Value("${vod.retention.outbox-days:30}") long outboxDays,
-                            @Value("${vod.retention.idempotency-hours:168}") long idempotencyHours,
-                            @Value("${vod.retention.batch-size:500}") int batchSize,
-                            @Value("${vod.retention.max-batches:20}") int maxBatches) {
+    public RetentionCleanup(
+            JdbcTemplate jdbc,
+            MeterRegistry registry,
+            @Value("${vod.retention.webhook-days:30}") long webhookDays,
+            @Value("${vod.retention.outbox-days:30}") long outboxDays,
+            @Value("${vod.retention.idempotency-hours:168}") long idempotencyHours,
+            @Value("${vod.retention.batch-size:500}") int batchSize,
+            @Value("${vod.retention.max-batches:20}") int maxBatches) {
         this.jdbc = jdbc;
         this.registry = registry;
         this.webhookDays = webhookDays;
@@ -51,7 +52,8 @@ public class RetentionCleanup {
         this.maxBatches = Math.max(1, maxBatches);
     }
 
-    @Scheduled(fixedDelayString = "${vod.retention.interval-ms:3600000}",
+    @Scheduled(
+            fixedDelayString = "${vod.retention.interval-ms:3600000}",
             initialDelayString = "${vod.retention.initial-delay-ms:60000}")
     public void scheduled() {
         try {
@@ -68,21 +70,34 @@ public class RetentionCleanup {
         var out = new LinkedHashMap<String, Integer>();
         if (webhookDays > 0) {
             Timestamp cutoff = new Timestamp(nowMs - webhookDays * 86_400_000L);
-            out.put("webhook_delivery", drain("webhook_delivery",
-                    "DELETE FROM vod_webhook_delivery WHERE status IN ('DELIVERED', 'FAILED') AND created_at < ? LIMIT ?", cutoff));
-            out.put("webhook_event", drain("webhook_event",
-                    "DELETE FROM vod_webhook_event WHERE status = 'DISPATCHED' AND created_at < ? "
-                            + "AND NOT EXISTS (SELECT 1 FROM vod_webhook_delivery d WHERE d.event_id = vod_webhook_event.id) LIMIT ?", cutoff));
+            out.put(
+                    "webhook_delivery",
+                    drain(
+                            "webhook_delivery",
+                            "DELETE FROM vod_webhook_delivery WHERE status IN ('DELIVERED', 'FAILED') AND created_at < ? LIMIT ?",
+                            cutoff));
+            out.put(
+                    "webhook_event",
+                    drain(
+                            "webhook_event",
+                            "DELETE FROM vod_webhook_event WHERE status = 'DISPATCHED' AND created_at < ? "
+                                    + "AND NOT EXISTS (SELECT 1 FROM vod_webhook_delivery d WHERE d.event_id = vod_webhook_event.id) LIMIT ?",
+                            cutoff));
         }
         if (outboxDays > 0) {
             Timestamp cutoff = new Timestamp(nowMs - outboxDays * 86_400_000L);
-            out.put("outbox", drain("outbox",
-                    "DELETE FROM vod_outbox WHERE status = 'PUBLISHED' AND published_at < ? LIMIT ?", cutoff));
+            out.put(
+                    "outbox",
+                    drain(
+                            "outbox",
+                            "DELETE FROM vod_outbox WHERE status = 'PUBLISHED' AND published_at < ? LIMIT ?",
+                            cutoff));
         }
         if (idempotencyHours > 0) {
             Timestamp cutoff = new Timestamp(nowMs - idempotencyHours * 3_600_000L);
-            out.put("idempotency_key", drain("idempotency_key",
-                    "DELETE FROM vod_idempotency_key WHERE created_at < ? LIMIT ?", cutoff));
+            out.put(
+                    "idempotency_key",
+                    drain("idempotency_key", "DELETE FROM vod_idempotency_key WHERE created_at < ? LIMIT ?", cutoff));
         }
         return out;
     }

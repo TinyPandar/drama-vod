@@ -14,21 +14,54 @@
   失败：Core 先分类（retry_policy），不可重试直接 FAILED + 死信；可重试按指数退避 + jitter 进延迟重试队列，
   次数用完 FAILED + 死信；围栏丢了（租约被接手、任务被取消）则杀掉 ffmpeg、什么都不写、直接丢弃
 """
-import json, mimetypes, os, shutil, signal, socket, subprocess, threading, time
+
+import json
+import mimetypes
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import threading
+import time
 
 import pika
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
-from common import (HLS_BUCKET, Q_DLQ, Q_MAIN, Q_RETRY, db, log, mq_channel, publish, rds, s3,
-                    transcode_message, wait_for)
-import output_gc, output_prefix, transcode_template
+import output_gc
+import output_prefix
+import transcode_template
+from common import (
+    HLS_BUCKET,
+    Q_DLQ,
+    Q_MAIN,
+    Q_RETRY,
+    db,
+    log,
+    mq_channel,
+    publish,
+    rds,
+    s3,
+    transcode_message,
+    wait_for,
+)
 from fencing import apply_failure, claim, commit_success, due_jobs, mark_transcoding, record_failure, release_lease
 from fencing import renew_lease as renew_lease_sql
 from hls_verify import local_manifest, verify_hls, verify_remote
-from job_route import accepts, hls_prefix, job_table, origin_of, updates_episode
+from job_route import accepts, hls_prefix, job_table, origin_of
 from key_provider import PlaintextKeyStore, key_uri
-from retry_policy import (INPUT_INVALID, NO_VIDEO_STREAM, OUTPUT_INVALID, SOURCE_MISSING, STORAGE_ERROR, TIMEOUT,
-                          TRANSCODE_FAILED, FenceLost, JobError, plan_failure)
+from retry_policy import (
+    INPUT_INVALID,
+    NO_VIDEO_STREAM,
+    OUTPUT_INVALID,
+    SOURCE_MISSING,
+    STORAGE_ERROR,
+    TIMEOUT,
+    TRANSCODE_FAILED,
+    FenceLost,
+    JobError,
+    plan_failure,
+)
 
 
 def env_int(name, default):
@@ -41,15 +74,15 @@ def env_float(name, default):
 
 WORKER_ID = f"{socket.gethostname()}-{os.getpid()}"
 # 以下都是可调配置项（环境变量），默认值只是开发默认，不是基准或承诺。
-LEASE_SEC = env_int("WORKER_LEASE_SECONDS", 1800)            # 租约时长
-HEARTBEAT_SEC = env_int("WORKER_HEARTBEAT_SECONDS", 60)      # 续租间隔，须明显小于租约
-if HEARTBEAT_SEC * 3 > LEASE_SEC:                            # 至少留两次续租机会
+LEASE_SEC = env_int("WORKER_LEASE_SECONDS", 1800)  # 租约时长
+HEARTBEAT_SEC = env_int("WORKER_HEARTBEAT_SECONDS", 60)  # 续租间隔，须明显小于租约
+if HEARTBEAT_SEC * 3 > LEASE_SEC:  # 至少留两次续租机会
     HEARTBEAT_SEC = max(1, LEASE_SEC // 3)
 FFPROBE_TIMEOUT_SEC = env_int("WORKER_FFPROBE_TIMEOUT_SECONDS", 120)
 FFMPEG_TIMEOUT_SEC = env_int("WORKER_FFMPEG_TIMEOUT_SECONDS", 3600)
-RETRY_BASE_MS = env_int("WORKER_RETRY_BASE_MS", 10_000)      # 第 1 次失败后的退避上限
-RETRY_MAX_MS = env_int("WORKER_RETRY_MAX_MS", 600_000)       # 退避封顶
-RETRY_JITTER = env_float("WORKER_RETRY_JITTER", 0.5)         # 退避随机缩短比例 0~1
+RETRY_BASE_MS = env_int("WORKER_RETRY_BASE_MS", 10_000)  # 第 1 次失败后的退避上限
+RETRY_MAX_MS = env_int("WORKER_RETRY_MAX_MS", 600_000)  # 退避封顶
+RETRY_JITTER = env_float("WORKER_RETRY_JITTER", 0.5)  # 退避随机缩短比例 0~1
 REQUEUE_DELAY_MS = env_int("WORKER_REQUEUE_DELAY_MS", 60_000)  # 别人租约内：多久后再看
 SWEEP_INTERVAL_SEC = env_int("WORKER_SWEEP_INTERVAL_SECONDS", 60)
 SWEEP_PENDING_AGE_SEC = env_int("WORKER_SWEEP_PENDING_AGE_SECONDS", 120)
@@ -58,9 +91,9 @@ METRICS_PORT = env_int("WORKER_METRICS_PORT", 9100)
 OUTPUT_GC_ENABLED = os.environ.get("WORKER_OUTPUT_GC_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
 OUTPUT_GC_GRACE_SEC = env_int("WORKER_OUTPUT_GC_GRACE_SECONDS", 86_400)
 OUTPUT_GC_INTERVAL_SEC = env_int("WORKER_OUTPUT_GC_INTERVAL_SECONDS", 300)
-OUTPUT_GC_PREFIX_BATCH = env_int("WORKER_OUTPUT_GC_PREFIX_BATCH", 20)    # 每轮最多处理几个前缀
-OUTPUT_GC_DELETE_BATCH = env_int("WORKER_OUTPUT_GC_DELETE_BATCH", 500)   # 每次 list/delete_objects 的对象数（≤1000）
-POLL_SEC = 0.5                                               # 子进程轮询间隔：围栏丢失后多快杀掉 ffmpeg
+OUTPUT_GC_PREFIX_BATCH = env_int("WORKER_OUTPUT_GC_PREFIX_BATCH", 20)  # 每轮最多处理几个前缀
+OUTPUT_GC_DELETE_BATCH = env_int("WORKER_OUTPUT_GC_DELETE_BATCH", 500)  # 每次 list/delete_objects 的对象数（≤1000）
+POLL_SEC = 0.5  # 子进程轮询间隔：围栏丢失后多快杀掉 ffmpeg
 # plan/capacity：优雅退出。收到 SIGTERM/SIGINT 后不再领新任务；手上的任务在宽限期内做完，做不完就杀 ffmpeg、
 # 主动放弃租约（fencing.release_lease）并把消息退回队列，别的 worker 立即接手。compose 的 stop_grace_period
 # 要比它长（留出放弃租约和退出的时间），见 docker-compose.yml。
@@ -71,20 +104,21 @@ FFMPEG_THREADS = env_int("WORKER_FFMPEG_THREADS", 0)
 POSTER_ENABLED = os.environ.get("WORKER_POSTER_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
 # 路线 C：旧 Demo 转码链路默认停用（Demo 已改走视频云），排空遗留旧任务时临时设 1。
 LEGACY_ENABLED = env_int("WORKER_LEGACY_ENABLED", 0) == 1
-POSTER_AT_SEC = env_float("WORKER_POSTER_AT_SECONDS", 1.0)    # 抽帧位置；比片长还长时取片长一半
+POSTER_AT_SEC = env_float("WORKER_POSTER_AT_SECONDS", 1.0)  # 抽帧位置；比片长还长时取片长一半
 POSTER_TIMEOUT_SEC = env_int("WORKER_POSTER_TIMEOUT_SECONDS", 60)
 POSTER_MAX_WIDTH = env_int("WORKER_POSTER_MAX_WIDTH", 1280)  # 封面宽度上限（不放大）
 POSTER_NAME = "poster.jpg"
 
-FIRST_SEG, SEG = 1, 4   # 首片 1s（秒开），之后 4s
+FIRST_SEG, SEG = 1, 4  # 首片 1s（秒开），之后 4s
 # 码率阶梯：(名字, 短边像素, 视频码率kbps)。竖屏短剧 720p = 720x1280。另一条边按比例算(-2 保证偶数)
 LADDER = [("720p", 720, 2500), ("540p", 540, 1200), ("360p", 360, 600)]
 
 JOBS = Counter("vod_transcode_jobs_total", "transcode job results", ["result"])
 DUR = Histogram("vod_transcode_seconds", "transcode wall time", buckets=(5, 10, 30, 60, 120, 300, 600, 1800))
 INFLIGHT = Gauge("vod_transcode_inflight", "jobs running in this worker")
-HEARTBEAT = Gauge("vod_worker_heartbeat_timestamp_seconds",
-                  "unix time of the last successful lease renewal or sweeper DB pass")
+HEARTBEAT = Gauge(
+    "vod_worker_heartbeat_timestamp_seconds", "unix time of the last successful lease renewal or sweeper DB pass"
+)
 LEASE_LOST = Counter("vod_worker_lease_lost_total", "heartbeat found the claim fence lost (taken over or cancelled)")
 DROP_FENCED = Counter("vod_worker_drop_fenced_total", "results dropped because the claim fence was lost")
 GC_PREFIXES = Counter("vod_worker_output_gc_prefixes_total", "garbage output prefixes deleted")
@@ -109,6 +143,7 @@ def request_stop(signum=None, frame=None):
 
 def stop_deadline_passed():
     return STOPPING.is_set() and _stop_deadline[0] is not None and time.monotonic() >= _stop_deadline[0]
+
 
 KEYS = PlaintextKeyStore()
 
@@ -143,23 +178,27 @@ def run(cmd, timeout=None, stop=None, fail_code=TRANSCODE_FAILED):
         try:
             out, err = p.communicate(timeout=POLL_SEC)
             break
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as e:
             if stop is not None and stop.is_set():
                 p.kill()
                 p.communicate()
-                raise FenceLost(f"{cmd[0]} killed: fence lost")
+                raise FenceLost(f"{cmd[0]} killed: fence lost") from e
             if deadline is not None and time.monotonic() >= deadline:
                 p.kill()
                 p.communicate()
-                raise JobError(TIMEOUT, f"{cmd[0]} timed out after {timeout}s")
+                raise JobError(TIMEOUT, f"{cmd[0]} timed out after {timeout}s") from e
     if p.returncode != 0:
         raise JobError(fail_code, f"{cmd[0]} failed: {err[-800:]}")
     return out
 
 
 def probe(path, stop=None):
-    out = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
-              FFPROBE_TIMEOUT_SEC, stop, INPUT_INVALID)
+    out = run(
+        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
+        FFPROBE_TIMEOUT_SEC,
+        stop,
+        INPUT_INVALID,
+    )
     try:
         info = json.loads(out)
         v = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), None)
@@ -189,8 +228,7 @@ def build_ffmpeg(src, out, ladder, has_audio, keyinfo, portrait, audio_kbps=96, 
     n = len(ladder)
     threads = FFMPEG_THREADS if threads is None else int(threads)
     split = f"[0:v]split={n}" + "".join(f"[s{i}]" for i in range(n))
-    scales = ";".join(f"[s{i}]scale={f'{p}:-2' if portrait else f'-2:{p}'}[v{i}]"
-                      for i, (_, p, _) in enumerate(ladder))
+    scales = ";".join(f"[s{i}]scale={f'{p}:-2' if portrait else f'-2:{p}'}[v{i}]" for i, (_, p, _) in enumerate(ladder))
     # threads > 0：解码（-i 之前）、滤镜图、编码器（输出选项）都限到这个线程数；0 时命令与原来逐字相同
     tin = ["-threads", str(threads)] if threads > 0 else []
     tfc = ["-filter_complex_threads", str(threads)] if threads > 0 else []
@@ -199,24 +237,51 @@ def build_ffmpeg(src, out, ladder, has_audio, keyinfo, portrait, audio_kbps=96, 
         cmd += ["-map", f"[v{i}]"]
         if has_audio:
             cmd += ["-map", "0:a:0"]
-    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-pix_fmt", "yuv420p",
-            # 关键帧对齐：关掉场景切换插 I 帧，GOP 上限放大，靠 force_key_frames 按"时间"打点，
-            # 所以各档的关键帧时间点完全一致 -> 分片边界一致 -> 播放器能在任意分片边界无缝切档
-            "-sc_threshold", "0", "-g", "600",
-            "-force_key_frames", f"expr:gte(t,if(eq(n_forced,0),0,{FIRST_SEG}+(n_forced-1)*{SEG}))"]
+    cmd += [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-profile:v",
+        "main",
+        "-pix_fmt",
+        "yuv420p",
+        # 关键帧对齐：关掉场景切换插 I 帧，GOP 上限放大，靠 force_key_frames 按"时间"打点，
+        # 所以各档的关键帧时间点完全一致 -> 分片边界一致 -> 播放器能在任意分片边界无缝切档
+        "-sc_threshold",
+        "0",
+        "-g",
+        "600",
+        "-force_key_frames",
+        f"expr:gte(t,if(eq(n_forced,0),0,{FIRST_SEG}+(n_forced-1)*{SEG}))",
+    ]
     if threads > 0:
         cmd += ["-threads", str(threads)]
     for i, (_, _, kbps) in enumerate(ladder):
         cmd += [f"-b:v:{i}", f"{kbps}k", f"-maxrate:v:{i}", f"{int(kbps * 1.1)}k", f"-bufsize:v:{i}", f"{kbps * 2}k"]
     if has_audio:
         cmd += ["-c:a", "aac", "-b:a", f"{int(audio_kbps)}k", "-ac", "2", "-ar", "48000"]
-    vsm = " ".join(f"v:{i},a:{i},name:{name}" if has_audio else f"v:{i},name:{name}"
-                   for i, (name, _, _) in enumerate(ladder))
+    vsm = " ".join(
+        f"v:{i},a:{i},name:{name}" if has_audio else f"v:{i},name:{name}" for i, (name, _, _) in enumerate(ladder)
+    )
     # 注意：hls_init_time 在 VOD(列表不滚动)下对后续分片也生效，达不到"只有首片短"的效果，
     # 所以这里 hls_time 设得很小，让"每个强制关键帧都切一刀"，分片长度完全由关键帧时间点决定。
-    cmd += ["-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod", "-hls_flags", "independent_segments",
-            "-hls_segment_filename", f"{out}/%v/seg_%05d.ts", "-master_pl_name", "master.m3u8",
-            "-var_stream_map", vsm]
+    cmd += [
+        "-f",
+        "hls",
+        "-hls_time",
+        "1",
+        "-hls_playlist_type",
+        "vod",
+        "-hls_flags",
+        "independent_segments",
+        "-hls_segment_filename",
+        f"{out}/%v/seg_%05d.ts",
+        "-master_pl_name",
+        "master.m3u8",
+        "-var_stream_map",
+        vsm,
+    ]
     if keyinfo:
         cmd += ["-hls_key_info_file", keyinfo]
     return cmd + [f"{out}/%v/index.m3u8"]
@@ -234,8 +299,29 @@ def poster_position(dur_ms, at_sec=None):
 def build_poster_cmd(src, dest, at_sec, max_width=None):
     """参数数组，不拼 shell。-ss 放在 -i 前做快速定位；只取一帧，按宽度上限缩小（不放大），偶数尺寸。"""
     w = int(max_width or POSTER_MAX_WIDTH)
-    return ["ffmpeg", "-y", "-v", "error", "-ss", f"{at_sec:.3f}", "-i", src, "-map", "0:v:0", "-frames:v", "1",
-            "-vf", f"scale='min({w},iw)':-2", "-q:v", "3", "-f", "image2", "-c:v", "mjpeg", dest]
+    return [
+        "ffmpeg",
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        f"{at_sec:.3f}",
+        "-i",
+        src,
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-vf",
+        f"scale='min({w},iw)':-2",
+        "-q:v",
+        "3",
+        "-f",
+        "image2",
+        "-c:v",
+        "mjpeg",
+        dest,
+    ]
 
 
 def extract_poster(src, out_dir, dur_ms, work, stop=None):
@@ -306,8 +392,9 @@ def upload_dir(local, prefix, before_master=None, stop=None):
             raise FenceLost("fence lost during upload")
         if rel == "master.m3u8" and before_master:
             before_master()
-        ctype = "application/vnd.apple.mpegurl" if rel.endswith(".m3u8") else (
-            mimetypes.guess_type(rel)[0] or "video/mp2t")
+        ctype = (
+            "application/vnd.apple.mpegurl" if rel.endswith(".m3u8") else (mimetypes.guess_type(rel)[0] or "video/mp2t")
+        )
         s3c.upload_file(os.path.join(local, rel), HLS_BUCKET, prefix + rel, ExtraArgs={"ContentType": ctype})
     return len(files)
 
@@ -354,12 +441,17 @@ def process(job_id, trace_id, origin="legacy"):
         # 别人正在跑（租约未到期，含消息被重投时原进程仍活着）：延迟再看；已终态/已取消：丢弃
         return "requeue" if row and row["status"] == "RUNNING" else "drop"
     if origin == "core":
-        c.execute("SELECT j.attempts, j.max_attempts, j.claim_version, a.id, a.source_bucket, a.source_key, "
-                  "a.encrypted FROM vod_transcode_job j JOIN vod_media_asset a ON a.id=j.asset_id WHERE j.id=%s",
-                  (job_id,))
+        c.execute(
+            "SELECT j.attempts, j.max_attempts, j.claim_version, a.id, a.source_bucket, a.source_key, "
+            "a.encrypted FROM vod_transcode_job j JOIN vod_media_asset a ON a.id=j.asset_id WHERE j.id=%s",
+            (job_id,),
+        )
     else:
-        c.execute("SELECT j.attempts, j.max_attempts, j.claim_version, a.* FROM transcode_job j "
-                  "JOIN video_asset a ON a.id=j.asset_id WHERE j.id=%s", (job_id,))
+        c.execute(
+            "SELECT j.attempts, j.max_attempts, j.claim_version, a.* FROM transcode_job j "
+            "JOIN video_asset a ON a.id=j.asset_id WHERE j.id=%s",
+            (job_id,),
+        )
     a = c.fetchone()
     if origin == "core":
         a["episode_id"] = None
@@ -409,8 +501,16 @@ def process(job_id, trace_id, origin="legacy"):
     os.makedirs(f"{work}/out")
     t0 = time.time()
     INFLIGHT.inc()
-    log("job_start", job_id=job_id, asset_id=asset_id, attempt=a["attempts"], claim_version=version,
-        origin=origin, trace_id=trace_id, worker=WORKER_ID)
+    log(
+        "job_start",
+        job_id=job_id,
+        asset_id=asset_id,
+        attempt=a["attempts"],
+        claim_version=version,
+        origin=origin,
+        trace_id=trace_id,
+        worker=WORKER_ID,
+    )
     try:
         src = f"{work}/source"
         download_source(a["source_bucket"], a["source_key"], src)
@@ -433,7 +533,9 @@ def process(job_id, trace_id, origin="legacy"):
         if not ladder:  # 小于 360 也不放大，按源的短边出一档
             even = max(2, short // 2 * 2)
             ladder = [(f"{even}p", even, 600)]
-        run(build_ffmpeg(src, f"{work}/out", ladder, has_audio, keyinfo, portrait, audio_kbps), FFMPEG_TIMEOUT_SEC, lost)
+        run(
+            build_ffmpeg(src, f"{work}/out", ladder, has_audio, keyinfo, portrait, audio_kbps), FFMPEG_TIMEOUT_SEC, lost
+        )
         try:
             verify_hls(f"{work}/out", [name for name, _, _ in ladder], bool(a["encrypted"]))
         except RuntimeError as e:
@@ -451,8 +553,20 @@ def process(job_id, trace_id, origin="legacy"):
             check_remote(f"{work}/out", prefix)
         conn.begin()
         extra = {"poster_key": poster_key} if origin == "core" else {}
-        if not commit_success(c, origin, job_id, version, asset_id, prefix, dur_ms, w, h,
-                              renditions_of(ladder, w, h, portrait), a["episode_id"], **extra):
+        if not commit_success(
+            c,
+            origin,
+            job_id,
+            version,
+            asset_id,
+            prefix,
+            dur_ms,
+            w,
+            h,
+            renditions_of(ladder, w, h, portrait),
+            a["episode_id"],
+            **extra,
+        ):
             conn.rollback()
             discard_prefix(c, prefix, prefix_recorded)
             return drop_fenced(job_id, version, trace_id, "commit_success")
@@ -461,8 +575,17 @@ def process(job_id, trace_id, origin="legacy"):
             r.delete(f"ep:{a['episode_id']}")  # 缓存失效：下次播放读到新 asset_id
         JOBS.labels("succeeded").inc()
         DUR.observe(time.time() - t0)
-        log("job_done", job_id=job_id, asset_id=asset_id, renditions=[x[0] for x in ladder], files=nfiles,
-            poster=bool(poster_key), claim_version=version, secs=round(time.time() - t0, 1), trace_id=trace_id)
+        log(
+            "job_done",
+            job_id=job_id,
+            asset_id=asset_id,
+            renditions=[x[0] for x in ladder],
+            files=nfiles,
+            poster=bool(poster_key),
+            claim_version=version,
+            secs=round(time.time() - t0, 1),
+            trace_id=trace_id,
+        )
         return "ok"
     except FenceLost as e:
         conn.rollback()
@@ -472,8 +595,9 @@ def process(job_id, trace_id, origin="legacy"):
         return drop_fenced(job_id, version, trace_id, str(e))
     except Exception as e:
         conn.rollback()
-        final, code, delay = plan_failure(origin, a["attempts"], a["max_attempts"], e,
-                                          RETRY_BASE_MS, RETRY_MAX_MS, RETRY_JITTER)
+        final, code, delay = plan_failure(
+            origin, a["attempts"], a["max_attempts"], e, RETRY_BASE_MS, RETRY_MAX_MS, RETRY_JITTER
+        )
         conn.begin()
         changed = record_failure(c, origin, job_id, version, final, str(e)[-2000:], code, delay)
         if not apply_failure(c, origin, asset_id, job_id, version, changed, final):
@@ -484,8 +608,16 @@ def process(job_id, trace_id, origin="legacy"):
             output_prefix.discard(c, prefix)  # 同一事务：重试会换新的 claim_version，也就换新前缀
         conn.commit()
         JOBS.labels("failed" if final else "retry").inc()
-        log("job_error", job_id=job_id, attempt=a["attempts"], final=final, error_code=code, delay_ms=delay,
-            err=str(e)[-300:], trace_id=trace_id)
+        log(
+            "job_error",
+            job_id=job_id,
+            attempt=a["attempts"],
+            final=final,
+            error_code=code,
+            delay_ms=delay,
+            err=str(e)[-300:],
+            trace_id=trace_id,
+        )
         return "dlq" if final else ("retry", delay)
     finally:
         done.set()
@@ -597,8 +729,9 @@ def output_gc_loop():
             conn = db()
             try:
                 with conn.cursor() as c:
-                    n, objects, skipped = output_gc.gc_pass(c, s3c, HLS_BUCKET, OUTPUT_GC_GRACE_SEC,
-                                                            OUTPUT_GC_PREFIX_BATCH, OUTPUT_GC_DELETE_BATCH, log)
+                    n, objects, skipped = output_gc.gc_pass(
+                        c, s3c, HLS_BUCKET, OUTPUT_GC_GRACE_SEC, OUTPUT_GC_PREFIX_BATCH, OUTPUT_GC_DELETE_BATCH, log
+                    )
             finally:
                 conn.close()
             if n:
@@ -633,9 +766,16 @@ def main():
         ch.basic_qos(prefetch_count=1)  # 一个 worker 同时只拿一条，转码是 CPU 密集，靠多开 worker 横向扩
         tag = ch.basic_consume(Q_MAIN, on_message)
         watch_stop_in_loop(mconn, ch, tag)
-        log("worker_started", worker=WORKER_ID, lease_seconds=LEASE_SEC, heartbeat_seconds=HEARTBEAT_SEC,
-            output_gc=OUTPUT_GC_ENABLED, output_gc_grace_seconds=OUTPUT_GC_GRACE_SEC,
-            stop_grace_seconds=STOP_GRACE_SEC, ffmpeg_threads=FFMPEG_THREADS or "auto")
+        log(
+            "worker_started",
+            worker=WORKER_ID,
+            lease_seconds=LEASE_SEC,
+            heartbeat_seconds=HEARTBEAT_SEC,
+            output_gc=OUTPUT_GC_ENABLED,
+            output_gc_grace_seconds=OUTPUT_GC_GRACE_SEC,
+            stop_grace_seconds=STOP_GRACE_SEC,
+            ffmpeg_threads=FFMPEG_THREADS or "auto",
+        )
         try:
             ch.start_consuming()
         except pika.exceptions.AMQPError as e:
@@ -656,6 +796,7 @@ def main():
 def watch_stop_in_loop(mconn, ch, tag):
     """在 pika 的 IO 循环里（主线程）每 POLL_SEC 看一次 STOPPING：先取消消费者（不再领新任务），
     没有在跑的任务就结束 start_consuming；有的话等 finish() 收尾后再结束。"""
+
     def poll():
         if not STOPPING.is_set():
             mconn.call_later(POLL_SEC, poll)
@@ -667,6 +808,7 @@ def watch_stop_in_loop(mconn, ch, tag):
             log("basic_cancel_error", err=str(e)[:200])
         if _active[0] <= 0:
             ch.stop_consuming()
+
     mconn.call_later(POLL_SEC, poll)
 
 

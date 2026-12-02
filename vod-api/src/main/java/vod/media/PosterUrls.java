@@ -1,11 +1,10 @@
 package vod.media;
 
+import java.time.Instant;
+import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import vod.security.SecretGuard;
-
-import java.time.Instant;
-import java.util.Optional;
 
 /**
  * Phase 6：资产封面的签名地址。封面只认落在资产<b>当前</b> hls_prefix（带 gen 的任务专属前缀）里的 poster_key，
@@ -19,9 +18,10 @@ public class PosterUrls {
     private final SecretGuard secrets;
     private final long ttlSeconds;
 
-    public PosterUrls(SecretGuard secrets,
-                      @Value("${vod.play-ttl-seconds:600}") long urlTtlSeconds,
-                      @Value("${vod.playback.token-ttl-max-seconds:3600}") long tokenTtlMaxSeconds) {
+    public PosterUrls(
+            SecretGuard secrets,
+            @Value("${vod.play-ttl-seconds:600}") long urlTtlSeconds,
+            @Value("${vod.playback.token-ttl-max-seconds:3600}") long tokenTtlMaxSeconds) {
         this.secrets = secrets;
         this.ttlSeconds = Math.max(1, Math.min(urlTtlSeconds, tokenTtlMaxSeconds));
     }

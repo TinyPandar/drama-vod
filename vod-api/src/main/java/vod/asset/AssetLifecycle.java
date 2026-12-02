@@ -1,6 +1,11 @@
 package vod.asset;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Timestamp;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,12 +18,6 @@ import vod.storage.ObjectStorage;
 import vod.tenant.TenantGuard;
 import vod.upload.UploadService;
 import vod.usage.UsageService;
-
-import java.sql.Timestamp;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /**
  * 路线 B：资产删除与「上传没完成」的资产收尾。都是软删除：资产行保留、status='DELETED'，存储里的东西异步删。
@@ -52,9 +51,13 @@ public class AssetLifecycle {
     private final long sourceDeleteGraceSeconds;
 
     /** 默认值只是开发默认，不是基准或承诺。 */
-    public AssetLifecycle(JdbcTemplate jdbc, ObjectStorage storage, QuotaService quotas, UsageService usage,
-                          MeterRegistry registry,
-                          @Value("${vod.asset.source-delete-grace-seconds:0}") long sourceDeleteGraceSeconds) {
+    public AssetLifecycle(
+            JdbcTemplate jdbc,
+            ObjectStorage storage,
+            QuotaService quotas,
+            UsageService usage,
+            MeterRegistry registry,
+            @Value("${vod.asset.source-delete-grace-seconds:0}") long sourceDeleteGraceSeconds) {
         this.jdbc = jdbc;
         this.storage = storage;
         this.quotas = quotas;
@@ -74,24 +77,35 @@ public class AssetLifecycle {
         TenantGuard.requireVisible(tenantId, owner.get(0));
         // 会话先锁：和 complete 在会话行上串行（complete 先锁会话再锁租户）。按主键逐行锁，不在 asset_id 上做锁定扫描。
         List<Long> sessionIds = jdbc.queryForList(
-                "SELECT id FROM vod_upload_session WHERE asset_id = ? AND tenant_id = ? ORDER BY id", Long.class, assetId, tenantId);
+                "SELECT id FROM vod_upload_session WHERE asset_id = ? AND tenant_id = ? ORDER BY id",
+                Long.class,
+                assetId,
+                tenantId);
         List<UploadService.Session> sessions = new java.util.ArrayList<>();
         for (long id : sessionIds) {
-            sessions.addAll(jdbc.query("SELECT " + UploadService.SESSION_COLUMNS + " FROM vod_upload_session WHERE id = ? FOR UPDATE",
-                    UploadService.SESSION_ROW, id));
+            sessions.addAll(jdbc.query(
+                    "SELECT " + UploadService.SESSION_COLUMNS + " FROM vod_upload_session WHERE id = ? FOR UPDATE",
+                    UploadService.SESSION_ROW,
+                    id));
         }
         quotas.lockTenant(tenantId);
-        var jobs = jdbc.query("SELECT id, status FROM vod_transcode_job WHERE asset_id = ? ORDER BY id FOR UPDATE",
-                (rs, n) -> new Object[]{rs.getLong(1), rs.getString(2)}, assetId);
+        var jobs = jdbc.query(
+                "SELECT id, status FROM vod_transcode_job WHERE asset_id = ? ORDER BY id FOR UPDATE",
+                (rs, n) -> new Object[] {rs.getLong(1), rs.getString(2)},
+                assetId);
         var assets = jdbc.query(
                 "SELECT status, source_size, source_object_id, deleted_at, deleted_reason FROM vod_media_asset WHERE id = ? FOR UPDATE",
-                (rs, n) -> new Object[]{rs.getString(1), rs.getObject(2), rs.getObject(3), rs.getTimestamp(4), rs.getString(5)},
+                (rs, n) -> new Object[] {
+                    rs.getString(1), rs.getObject(2), rs.getObject(3), rs.getTimestamp(4), rs.getString(5)
+                },
                 assetId);
         String status = (String) assets.get(0)[0];
-        if (DELETED.equals(status)) return deletedView(assetId, (Timestamp) assets.get(0)[3], (String) assets.get(0)[4]);
+        if (DELETED.equals(status))
+            return deletedView(assetId, (Timestamp) assets.get(0)[3], (String) assets.get(0)[4]);
         for (Object[] job : jobs) {
             if (ACTIVE_JOBS.contains((String) job[1])) {
-                throw new UploadService.ConflictException("job " + job[0] + " of this asset is " + job[1] + ", cancel it before deleting");
+                throw new UploadService.ConflictException(
+                        "job " + job[0] + " of this asset is " + job[1] + ", cancel it before deleting");
             }
         }
         Timestamp now = new Timestamp(System.currentTimeMillis());
@@ -101,12 +115,18 @@ public class AssetLifecycle {
                 try {
                     storage.abortMultipart(UploadService.SOURCE_BUCKET, session.objectKey(), session.uploadId());
                 } catch (RuntimeException e) {
-                    log.warn("delete asset={}: abort multipart failed session={}: {}", assetId, session.id(), e.toString());
+                    log.warn(
+                            "delete asset={}: abort multipart failed session={}: {}",
+                            assetId,
+                            session.id(),
+                            e.toString());
                     throw new UploadService.StorageUnavailableException("object storage unavailable, retry later");
                 }
             }
-            jdbc.update("UPDATE vod_upload_session SET status = 'ABORTED', cleanup_until = NULL, updated_at = ? WHERE id = ? AND status = 'OPEN'",
-                    now, session.id());
+            jdbc.update(
+                    "UPDATE vod_upload_session SET status = 'ABORTED', cleanup_until = NULL, updated_at = ? WHERE id = ? AND status = 'OPEN'",
+                    now,
+                    session.id());
         }
         Object size = assets.get(0)[1];
         // source_size 只在 complete 成功时写，同一事务里占用了存储配额；没写过就没占用。
@@ -122,22 +142,37 @@ public class AssetLifecycle {
     @Transactional(propagation = Propagation.MANDATORY)
     public void abandonUpload(long tenantId, long assetId, String reason) {
         Timestamp now = new Timestamp(System.currentTimeMillis());
-        var rows = jdbc.query("SELECT status FROM vod_media_asset WHERE id = ? AND tenant_id = ? FOR UPDATE",
-                (rs, n) -> rs.getString(1), assetId, tenantId);
+        var rows = jdbc.query(
+                "SELECT status FROM vod_media_asset WHERE id = ? AND tenant_id = ? FOR UPDATE",
+                (rs, n) -> rs.getString(1),
+                assetId,
+                tenantId);
         if (rows.isEmpty() || DELETED.equals(rows.get(0))) return;
         markDeleted(tenantId, assetId, reason, now);
     }
 
     private void markDeleted(long tenantId, long assetId, String reason, Timestamp now) {
-        jdbc.update("UPDATE vod_output_prefix SET status = 'GARBAGE', updated_at = ? WHERE asset_id = ? AND status IN ('ACTIVE', 'WRITING')",
-                now, assetId);
-        jdbc.update("UPDATE vod_media_asset SET status = 'DELETED', deleted_at = ?, deleted_reason = ?, updated_at = ?, "
-                + "hls_prefix = NULL, poster_key = NULL WHERE id = ? AND tenant_id = ?", now, reason, now, assetId, tenantId);
+        jdbc.update(
+                "UPDATE vod_output_prefix SET status = 'GARBAGE', updated_at = ? WHERE asset_id = ? AND status IN ('ACTIVE', 'WRITING')",
+                now,
+                assetId);
+        jdbc.update(
+                "UPDATE vod_media_asset SET status = 'DELETED', deleted_at = ?, deleted_reason = ?, updated_at = ?, "
+                        + "hls_prefix = NULL, poster_key = NULL WHERE id = ? AND tenant_id = ?",
+                now,
+                reason,
+                now,
+                assetId,
+                tenantId);
         // 截到整秒：MySQL TIMESTAMP（无小数位）会把小数秒四舍五入，「现在」可能被存成下一秒，清理就要多等一轮。
         long due = now.getTime() + sourceDeleteGraceSeconds * 1000L;
         Timestamp deleteAfter = new Timestamp(due - Math.floorMod(due, 1000L));
-        jdbc.update("UPDATE vod_storage_object SET delete_after = ? WHERE tenant_id = ? AND deleted_at IS NULL AND delete_after IS NULL "
-                + "AND id = (SELECT source_object_id FROM vod_media_asset WHERE id = ?)", deleteAfter, tenantId, assetId);
+        jdbc.update(
+                "UPDATE vod_storage_object SET delete_after = ? WHERE tenant_id = ? AND deleted_at IS NULL AND delete_after IS NULL "
+                        + "AND id = (SELECT source_object_id FROM vod_media_asset WHERE id = ?)",
+                deleteAfter,
+                tenantId,
+                assetId);
         jdbc.update("DELETE FROM vod_content_key WHERE asset_id = ?", assetId);
         jdbc.update("DELETE FROM vod_asset_tag WHERE asset_id = ?", assetId);
         registry.counter("vod.asset.deleted", "reason", reason).increment();

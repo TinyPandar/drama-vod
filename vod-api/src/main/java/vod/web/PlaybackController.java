@@ -1,6 +1,7 @@
 package vod.web;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.Map;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -11,8 +12,6 @@ import org.springframework.web.bind.annotation.RestController;
 import vod.auth.ApiKeyFilter;
 import vod.auth.TenantPrincipal;
 import vod.media.PlaybackService;
-
-import java.util.Map;
 
 @RestController
 public class PlaybackController {
@@ -29,8 +28,10 @@ public class PlaybackController {
 
     /** 签发 Core 播放 token。可选 body：ttl_seconds（上限走配置）、viewer_id（不透明，只用于日志/QoE）。 */
     @PostMapping("/api/v1/assets/{assetId}/playback-token")
-    public ResponseEntity<Map<String, Object>> playbackToken(HttpServletRequest request, @PathVariable long assetId,
-                                                             @RequestBody(required = false) Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> playbackToken(
+            HttpServletRequest request,
+            @PathVariable long assetId,
+            @RequestBody(required = false) Map<String, Object> body) {
         long tenantId = tenant(request).tenantId();
         Long ttl = null;
         String viewer = null;
@@ -48,7 +49,8 @@ public class PlaybackController {
                 viewer = s;
             }
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
                 .body(playback.issueToken(tenantId, assetId, ttl, viewer));
     }
 

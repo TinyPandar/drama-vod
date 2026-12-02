@@ -1,5 +1,6 @@
 package vod.job;
 
+import java.util.Map;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -8,8 +9,6 @@ import vod.tenant.TenantGuard;
 import vod.upload.UploadService;
 import vod.webhook.WebhookEvents;
 import vod.webhook.WebhookService;
-
-import java.util.Map;
 
 /** Core 转码任务的状态变更。旧 Demo 的 transcode_job 不在这里，也不提供取消。 */
 @Service
@@ -47,18 +46,26 @@ public class JobService {
                 "UPDATE vod_transcode_job SET status = 'CANCELLED', claim_version = claim_version + 1, "
                         + "locked_until = NULL, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP "
                         + "WHERE id = ? AND tenant_id = ? AND status IN ('PENDING','RETRYING','RUNNING')",
-                jobId, tenantId);
+                jobId,
+                tenantId);
         if (updated == 1) {
-            Long assetId = jdbc.queryForObject("SELECT asset_id FROM vod_transcode_job WHERE id = ?", Long.class, jobId);
-            jdbc.update("UPDATE vod_media_asset SET status = 'CANCELLED' WHERE id = ? AND tenant_id = ? AND status <> 'READY'",
-                    assetId, tenantId);
-            jdbc.update("UPDATE vod_output_prefix SET status = 'GARBAGE', updated_at = CURRENT_TIMESTAMP "
-                    + "WHERE job_id = ? AND status = 'WRITING'", jobId);
+            Long assetId =
+                    jdbc.queryForObject("SELECT asset_id FROM vod_transcode_job WHERE id = ?", Long.class, jobId);
+            jdbc.update(
+                    "UPDATE vod_media_asset SET status = 'CANCELLED' WHERE id = ? AND tenant_id = ? AND status <> 'READY'",
+                    assetId,
+                    tenantId);
+            jdbc.update(
+                    "UPDATE vod_output_prefix SET status = 'GARBAGE', updated_at = CURRENT_TIMESTAMP "
+                            + "WHERE job_id = ? AND status = 'WRITING'",
+                    jobId);
             events.recordForJob(jobId, WebhookService.CANCELLED, "cancelled");
             return;
         }
-        var rows = jdbc.query("SELECT tenant_id, status FROM vod_transcode_job WHERE id = ?",
-                (rs, n) -> Map.entry(rs.getLong(1), rs.getString(2)), jobId);
+        var rows = jdbc.query(
+                "SELECT tenant_id, status FROM vod_transcode_job WHERE id = ?",
+                (rs, n) -> Map.entry(rs.getLong(1), rs.getString(2)),
+                jobId);
         if (rows.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         TenantGuard.requireVisible(tenantId, rows.get(0).getKey());
         String status = rows.get(0).getValue();

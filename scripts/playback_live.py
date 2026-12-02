@@ -9,7 +9,19 @@
 容器内匿名直读 MinIO HLS 对象被拒、上传网关不放行 GET；加密资产 /keys/v1/ 取到 16 字节并用 ffmpeg 解出一帧；
 QoE 上报 204 且指标出现在 vod-api 的 /actuator/prometheus。只报告真实跑出的结果，不做性能结论。
 """
-import hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
+
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -62,25 +74,37 @@ def js(resp):
 
 
 def compose_exec(service, script):
-    p = subprocess.run(["docker", "compose", "exec", "-T", service, "python", "-"], cwd=ROOT, input=script,
-                       capture_output=True, text=True)
+    p = subprocess.run(
+        ["docker", "compose", "exec", "-T", service, "python", "-"],
+        cwd=ROOT,
+        input=script,
+        capture_output=True,
+        text=True,
+    )
     return p.returncode, p.stdout.strip(), p.stderr.strip()[-300:]
 
 
 def db():
     import pymysql
-    return pymysql.connect(host=os.environ.get("MYSQL_HOST", "127.0.0.1"), port=int(dotenv("MYSQL_PORT") or 3306),
-                           user=os.environ.get("MYSQL_USER", "vod"), password=dotenv("MYSQL_PASSWORD"),
-                           database=os.environ.get("MYSQL_DB", "vod"), autocommit=True,
-                           cursorclass=pymysql.cursors.DictCursor)
+
+    return pymysql.connect(
+        host=os.environ.get("MYSQL_HOST", "127.0.0.1"),
+        port=int(dotenv("MYSQL_PORT") or 3306),
+        user=os.environ.get("MYSQL_USER", "vod"),
+        password=dotenv("MYSQL_PASSWORD"),
+        database=os.environ.get("MYSQL_DB", "vod"),
+        autocommit=True,
+        cursorclass=pymysql.cursors.DictCursor,
+    )
 
 
 def upload(src, encrypted):
     st, _, raw = http("POST", "/api/v1/uploads", {"encrypted": encrypted, "filename": "live.mp4"})
     opened = json.loads(raw)
     assert st == 200, (st, opened)
-    put = urllib.request.Request(opened["put_url"], data=open(src, "rb").read(), method="PUT",
-                                 headers={"Content-Type": "video/mp4"})
+    put = urllib.request.Request(
+        opened["put_url"], data=open(src, "rb").read(), method="PUT", headers={"Content-Type": "video/mp4"}
+    )
     with urllib.request.urlopen(put, timeout=120) as resp:
         assert resp.status in (200, 204), resp.status
     st, _, raw = http("POST", f"/api/v1/uploads/{opened['session_id']}/complete")
@@ -99,7 +123,9 @@ def wait_ready(asset_id, timeout):
 
 
 def token_for(asset_id, ttl=None, key=KEY):
-    return http("POST", f"/api/v1/assets/{asset_id}/playback-token", {} if ttl is None else {"ttl_seconds": ttl}, key=key)
+    return http(
+        "POST", f"/api/v1/assets/{asset_id}/playback-token", {} if ttl is None else {"ttl_seconds": ttl}, key=key
+    )
 
 
 def first_uri(text):
@@ -112,15 +138,42 @@ def main():
         raise SystemExit(f"vod-api not reachable at {BASE} ({st}); start the compose stack first")
     tmp = tempfile.mkdtemp()
     src = os.path.join(tmp, "src.mp4")
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=30",
-                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "8",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", src], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=720x1280:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            "8",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            src,
+        ],
+        check=True,
+    )
 
     print("== 1. 上传明文与加密 Core 资产，等 READY", flush=True)
     plain_id, enc_id = upload(src, False), upload(src, True)
     plain, enc = wait_ready(plain_id, 240), wait_ready(enc_id, 240)
-    check("两个资产都 READY", plain.get("status") == "READY" and enc.get("status") == "READY",
-          f"{plain.get('status')} {enc.get('status')}")
+    check(
+        "两个资产都 READY",
+        plain.get("status") == "READY" and enc.get("status") == "READY",
+        f"{plain.get('status')} {enc.get('status')}",
+    )
     gen_re = re.compile(rf"^assets/v1/{plain_id}/(\d+-\d+)/$")
     m = gen_re.match(plain.get("hls_prefix") or "")
     check("hls_prefix 是任务专属前缀 assets/v1/{asset}/{job}-{claim}/", bool(m), plain.get("hls_prefix"))
@@ -129,18 +182,36 @@ def main():
     print("== 2. playback-token 与经 Nginx 拉流", flush=True)
     resp = token_for(plain_id)
     tok = js(resp)
-    check("playback-token 200 + no-store", resp[0] == 200 and "no-store" in (resp[1].get("Cache-Control") or ""),
-          f"{resp[0]} {resp[1].get('Cache-Control')}")
-    check("响应含 token/master_url/expires_at/encrypted", tok.get("token", "").startswith("vpt1.")
-          and tok.get("encrypted") is False and isinstance(tok.get("expires_at"), int))
+    check(
+        "playback-token 200 + no-store",
+        resp[0] == 200 and "no-store" in (resp[1].get("Cache-Control") or ""),
+        f"{resp[0]} {resp[1].get('Cache-Control')}",
+    )
+    check(
+        "响应含 token/master_url/expires_at/encrypted",
+        tok.get("token", "").startswith("vpt1.")
+        and tok.get("encrypted") is False
+        and isinstance(tok.get("expires_at"), int),
+    )
     master_url = tok.get("master_url", "")
     check("master_url 带 gen", master_url.endswith(f"/{plain_id}/{gen}/master.m3u8"), master_url)
     st, h1, master = http("GET", master_url, key=None, headers={"Origin": ORIGIN})
     st2, h2, _ = http("GET", master_url, key=None)
-    check("master MISS → HIT", st == 200 and h1.get("X-Cache-Status") in ("MISS", "EXPIRED") and h2.get("X-Cache-Status") == "HIT",
-          f"{st} {h1.get('X-Cache-Status')} → {h2.get('X-Cache-Status')}")
-    check("gen 路径 Cache-Control public immutable", "immutable" in (h1.get("Cache-Control") or ""), h1.get("Cache-Control"))
-    check("CORS 允许的 Origin 被回显", h1.get("Access-Control-Allow-Origin") == ORIGIN, h1.get("Access-Control-Allow-Origin"))
+    check(
+        "master MISS → HIT",
+        st == 200 and h1.get("X-Cache-Status") in ("MISS", "EXPIRED") and h2.get("X-Cache-Status") == "HIT",
+        f"{st} {h1.get('X-Cache-Status')} → {h2.get('X-Cache-Status')}",
+    )
+    check(
+        "gen 路径 Cache-Control public immutable",
+        "immutable" in (h1.get("Cache-Control") or ""),
+        h1.get("Cache-Control"),
+    )
+    check(
+        "CORS 允许的 Origin 被回显",
+        h1.get("Access-Control-Allow-Origin") == ORIGIN,
+        h1.get("Access-Control-Allow-Origin"),
+    )
     base = master_url.rsplit("/", 1)[0] + "/"
     variant = first_uri(master.decode())
     st, _, media = http("GET", base + variant, key=None)
@@ -148,8 +219,11 @@ def main():
     seg = base + variant.rsplit("/", 1)[0] + "/" + first_uri(media.decode())
     st, _, _ = http("GET", seg, key=None)
     st_r, h_r, body_r = http("GET", seg, key=None, headers={"Range": "bytes=0-99"})
-    check("分片 200，缓存命中后 Range 206", st == 200 and st_r == 206 and len(body_r) == 100,
-          f"{st} {st_r} {h_r.get('X-Cache-Status')} {h_r.get('Content-Range')}")
+    check(
+        "分片 200，缓存命中后 Range 206",
+        st == 200 and st_r == 206 and len(body_r) == 100,
+        f"{st} {st_r} {h_r.get('X-Cache-Status')} {h_r.get('Content-Range')}",
+    )
     st, h, _ = http("OPTIONS", master_url, key=None, headers={"Origin": ORIGIN, "Access-Control-Request-Method": "GET"})
     check("预检 OPTIONS 204 带 CORS", st == 204 and h.get("Access-Control-Allow-Origin") == ORIGIN, f"{st}")
     sig = master_url.split("/")[3]
@@ -160,8 +234,11 @@ def main():
     st, h, _ = http("GET", short.get("master_url", "/x"), key=None)
     check("过期 410 + no-store", st == 410 and h.get("Cache-Control") == "no-store", f"{st} {h.get('Cache-Control')}")
     legacy_get = js(http("GET", f"/api/v1/assets/{plain_id}/playback"))
-    check("GET .../playback 共用签名逻辑（同样带 gen）", legacy_get.get("master_url", "").endswith(f"/{gen}/master.m3u8"),
-          legacy_get.get("master_url"))
+    check(
+        "GET .../playback 共用签名逻辑（同样带 gen）",
+        legacy_get.get("master_url", "").endswith(f"/{gen}/master.m3u8"),
+        legacy_get.get("master_url"),
+    )
 
     print("== 3. 加密资产与 /keys/v1/", flush=True)
     etok = js(token_for(enc_id))
@@ -175,26 +252,71 @@ def main():
     st, h, _ = http("GET", key_uri, key=None)
     check("无 token 取 key 401 + no-store", st == 401 and "no-store" in (h.get("Cache-Control") or ""), f"{st}")
     forged = etok["token"][:-2] + ("AA" if not etok["token"].endswith("AA") else "BB")
-    check("伪造 token 取 key 401", http("GET", key_uri, key=None, headers={"Authorization": "Bearer " + forged})[0] == 401)
-    check("别的资产的 token 取 key 401",
-          http("GET", key_uri, key=None, headers={"Authorization": "Bearer " + tok["token"]})[0] == 401)
+    check(
+        "伪造 token 取 key 401", http("GET", key_uri, key=None, headers={"Authorization": "Bearer " + forged})[0] == 401
+    )
+    check(
+        "别的资产的 token 取 key 401",
+        http("GET", key_uri, key=None, headers={"Authorization": "Bearer " + tok["token"]})[0] == 401,
+    )
     expired = js(token_for(enc_id, ttl=1))
     time.sleep(2.5)
-    check("过期 token 取 key 401", http("GET", key_uri, key=None,
-                                         headers={"Authorization": "Bearer " + expired["token"]})[0] == 401)
+    check(
+        "过期 token 取 key 401",
+        http("GET", key_uri, key=None, headers={"Authorization": "Bearer " + expired["token"]})[0] == 401,
+    )
     st, h, key = http("GET", key_uri, key=None, headers={"Authorization": "Bearer " + etok["token"]})
-    check("合法 token 取到 16 字节 key + no-store", st == 200 and len(key) == 16 and "no-store" in (h.get("Cache-Control") or ""),
-          f"{st} {len(key)} {h.get('Cache-Control')}")
+    check(
+        "合法 token 取到 16 字节 key + no-store",
+        st == 200 and len(key) == 16 and "no-store" in (h.get("Cache-Control") or ""),
+        f"{st} {len(key)} {h.get('Cache-Control')}",
+    )
     st, _, key_q = http("GET", key_uri + "?token=" + urllib.request.quote(etok["token"], safe=""), key=None)
     check("?token= 取 key 同样 200", st == 200 and key_q == key)
-    dec = subprocess.run(["ffmpeg", "-v", "error", "-headers", f"Authorization: Bearer {etok['token']}\r\n",
-                          "-i", BASE + etok["master_url"], "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"],
-                         capture_output=True, text=True)
+    dec = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-headers",
+            f"Authorization: Bearer {etok['token']}\r\n",
+            "-i",
+            BASE + etok["master_url"],
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
     check("ffmpeg 带 token 解出一帧", dec.returncode == 0 and not dec.stderr.strip(), dec.stderr.strip()[:200])
-    plain_dec = subprocess.run(["ffmpeg", "-v", "error", "-i", BASE + etok["master_url"], "-map", "0:v:0", "-frames:v", "1",
-                                "-f", "null", "-"], capture_output=True, text=True)
-    check("不带 token 解不开", plain_dec.returncode != 0 or "error" in plain_dec.stderr.lower(),
-          plain_dec.stderr.strip()[:120])
+    plain_dec = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            BASE + etok["master_url"],
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    check(
+        "不带 token 解不开",
+        plain_dec.returncode != 0 or "error" in plain_dec.stderr.lower(),
+        plain_dec.stderr.strip()[:120],
+    )
 
     print("== 4. 跨租户与对象存储直读", flush=True)
     other_key = "playback-live-" + uuid.uuid4().hex
@@ -202,36 +324,66 @@ def main():
     with conn.cursor() as c:
         c.execute("INSERT INTO vod_tenant(name, status) VALUES ('playback-live-other', 'ACTIVE')")
         tenant = c.lastrowid
-        c.execute("INSERT INTO vod_api_credential(tenant_id, key_hash, scopes, status) VALUES (%s,%s,'asset','ACTIVE')",
-                  (tenant, hashlib.sha256(other_key.encode()).hexdigest()))
+        c.execute(
+            "INSERT INTO vod_api_credential(tenant_id, key_hash, scopes, status) VALUES (%s,%s,'asset','ACTIVE')",
+            (tenant, hashlib.sha256(other_key.encode()).hexdigest()),
+        )
     conn.close()
     check("跨租户签 token 404", token_for(plain_id, key=other_key)[0] == 404)
-    probe = ("import urllib.request, urllib.error\n"
-             f"url = 'http://minio:9000/vod-hls/{plain.get('hls_prefix')}master.m3u8'\n"
-             "try:\n"
-             "    print(urllib.request.urlopen(url, timeout=10).status)\n"
-             "except urllib.error.HTTPError as e:\n"
-             "    print(e.code)\n")
+    probe = (
+        "import urllib.request, urllib.error\n"
+        f"url = 'http://minio:9000/vod-hls/{plain.get('hls_prefix')}master.m3u8'\n"
+        "try:\n"
+        "    print(urllib.request.urlopen(url, timeout=10).status)\n"
+        "except urllib.error.HTTPError as e:\n"
+        "    print(e.code)\n"
+    )
     rc, out, err = compose_exec("api", probe)
     check("容器内匿名直读 MinIO HLS 对象被拒", rc == 0 and out in ("403", "401"), f"rc={rc} out={out} err={err}")
     st, _, _ = http("GET", f"{UPLOAD}/vod-hls/{plain.get('hls_prefix')}master.m3u8", key=None)
     check("上传网关不放行 GET", st in (403, 405), st)
 
     print("== 5. QoE", flush=True)
-    body = {"token": tok["token"], "session_id": "live-" + uuid.uuid4().hex[:12],
-            "events": [{"type": "startup", "ms": 900}, {"type": "rebuffer", "ms": 1200},
-                       {"type": "error", "code": "fragLoadError"}, {"type": "ended"}]}
-    st, h, _ = http("POST", "/api/v1/qoe", key=None, data=json.dumps(body).encode(), headers={"Content-Type": "text/plain"})
-    check("QoE 上报 204 + no-store（不需要 API Key）", st == 204 and "no-store" in (h.get("Cache-Control") or ""), f"{st}")
-    check("QoE 无效 token 401", http("POST", "/api/v1/qoe", key=None,
-                                     data=json.dumps({**body, "token": "x"}).encode())[0] == 401)
-    rc, out, err = compose_exec("api", "import urllib.request\n"
-                                       "t = urllib.request.urlopen('http://vod-api:8001/actuator/prometheus', timeout=10).read().decode()\n"
-                                       "print('\\n'.join(l for l in t.splitlines() if l.startswith('vod_qoe_')))\n")
-    check("vod-api /actuator/prometheus 有 QoE 指标",
-          rc == 0 and all(n in out for n in ("vod_qoe_startup_seconds_count", "vod_qoe_rebuffer_total",
-                                             "vod_qoe_rebuffer_seconds_sum", 'vod_qoe_playback_errors_total{code="fragLoadError"')),
-          err or out[:200])
+    body = {
+        "token": tok["token"],
+        "session_id": "live-" + uuid.uuid4().hex[:12],
+        "events": [
+            {"type": "startup", "ms": 900},
+            {"type": "rebuffer", "ms": 1200},
+            {"type": "error", "code": "fragLoadError"},
+            {"type": "ended"},
+        ],
+    }
+    st, h, _ = http(
+        "POST", "/api/v1/qoe", key=None, data=json.dumps(body).encode(), headers={"Content-Type": "text/plain"}
+    )
+    check(
+        "QoE 上报 204 + no-store（不需要 API Key）", st == 204 and "no-store" in (h.get("Cache-Control") or ""), f"{st}"
+    )
+    check(
+        "QoE 无效 token 401",
+        http("POST", "/api/v1/qoe", key=None, data=json.dumps({**body, "token": "x"}).encode())[0] == 401,
+    )
+    rc, out, err = compose_exec(
+        "api",
+        "import urllib.request\n"
+        "t = urllib.request.urlopen('http://vod-api:8001/actuator/prometheus', timeout=10).read().decode()\n"
+        "print('\\n'.join(l for l in t.splitlines() if l.startswith('vod_qoe_')))\n",
+    )
+    check(
+        "vod-api /actuator/prometheus 有 QoE 指标",
+        rc == 0
+        and all(
+            n in out
+            for n in (
+                "vod_qoe_startup_seconds_count",
+                "vod_qoe_rebuffer_total",
+                "vod_qoe_rebuffer_seconds_sum",
+                'vod_qoe_playback_errors_total{code="fragLoadError"',
+            )
+        ),
+        err or out[:200],
+    )
 
     ok = sum(1 for _, x in results if x)
     print(f"\n== 结果：{ok}/{len(results)} 通过")

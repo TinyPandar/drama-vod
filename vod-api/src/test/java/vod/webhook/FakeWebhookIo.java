@@ -1,14 +1,13 @@
 package vod.webhook;
 
-import org.springframework.context.annotation.Profile;
-import org.springframework.stereotype.Component;
-
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Component;
 
 /**
  * 测试用 DNS 与投递：不联网。lookups 按调用顺序依次给出解析结果（用完后一直用最后一个），
@@ -24,6 +23,7 @@ public class FakeWebhookIo implements WebhookService.DnsLookup, WebhookService.W
     public final List<String> lookedUp = new CopyOnWriteArrayList<>();
     /** 默认解析到一个公网地址（文档段以外），这样登记 https://hooks.example.com 能过。 */
     public volatile List<List<InetAddress>> lookups = new ArrayList<>(List.of(List.of(addr("93.184.215.14"))));
+
     public volatile Function<Post, Integer> responder = p -> 204;
 
     public void reset() {
@@ -50,8 +50,8 @@ public class FakeWebhookIo implements WebhookService.DnsLookup, WebhookService.W
     }
 
     @Override
-    public WebhookService.PostResult post(WebhookTargetPolicy.Target target, InetAddress address, String body,
-                                          Map<String, String> headers) {
+    public WebhookService.PostResult post(
+            WebhookTargetPolicy.Target target, InetAddress address, String body, Map<String, String> headers) {
         Post p = new Post(target.host(), target.port(), address, body, Map.copyOf(headers));
         posts.add(p);
         signatures.add(headers.get("X-Vod-Signature"));

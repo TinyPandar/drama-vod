@@ -10,7 +10,18 @@
 取消上传和上传过期后资产变 DELETED、已传的源对象被删除。
 存储侧检查在 api 容器里用 boto3 列对象（与 media_live.py 相同做法）。只报告真实跑出的结果。
 """
-import json, os, pathlib, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -74,23 +85,54 @@ def wait(pred, timeout=TIMEOUT, every=2):
 
 
 def s3_keys(bucket, prefix):
-    code = ("import json, os, boto3\nfrom botocore.config import Config\n"
-            "s3 = boto3.client('s3', endpoint_url=os.environ['S3_ENDPOINT'], aws_access_key_id=os.environ['S3_ACCESS_KEY'],"
-            " aws_secret_access_key=os.environ['S3_SECRET_KEY'], region_name='us-east-1',"
-            " config=Config(signature_version='s3v4', s3={'addressing_style': 'path'}))\n"
-            f"r = s3.list_objects_v2(Bucket={bucket!r}, Prefix={prefix!r})\n"
-            "print(json.dumps([o['Key'] for o in r.get('Contents', [])]))")
-    out = subprocess.run(["docker", "compose", "-p", PROJECT, "exec", "-T", "api", "python", "-c", code],
-                         cwd=ROOT, capture_output=True, text=True, timeout=120)
+    code = (
+        "import json, os, boto3\nfrom botocore.config import Config\n"
+        "s3 = boto3.client('s3', endpoint_url=os.environ['S3_ENDPOINT'], aws_access_key_id=os.environ['S3_ACCESS_KEY'],"
+        " aws_secret_access_key=os.environ['S3_SECRET_KEY'], region_name='us-east-1',"
+        " config=Config(signature_version='s3v4', s3={'addressing_style': 'path'}))\n"
+        f"r = s3.list_objects_v2(Bucket={bucket!r}, Prefix={prefix!r})\n"
+        "print(json.dumps([o['Key'] for o in r.get('Contents', [])]))"
+    )
+    out = subprocess.run(
+        ["docker", "compose", "-p", PROJECT, "exec", "-T", "api", "python", "-c", code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
     if out.returncode != 0:
         raise RuntimeError(out.stderr[-400:])
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
 def ffmpeg(path, seconds):
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=25",
-                    "-f", "lavfi", "-i", "sine=frequency=330", "-t", str(seconds), "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-shortest", str(path)], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=360x640:rate=25",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330",
+            "-t",
+            str(seconds),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(path),
+        ],
+        check=True,
+    )
 
 
 def open_and_put(media, body):
@@ -131,19 +173,31 @@ def main():
     ready = wait(lambda: api("GET", f"/api/v1/assets/{asset_id}")[1].get("status") == "READY")
     check("转码完成 READY", ready)
     st, asset = api("GET", f"/api/v1/assets/{asset_id}")
-    check("详情返回标题、标签和创建时间", asset.get("title") == f"重逢 第一集 {suffix}" and asset.get("tags") == [tag, "短剧"]
-          and asset.get("created_at"), asset)
+    check(
+        "详情返回标题、标签和创建时间",
+        asset.get("title") == f"重逢 第一集 {suffix}"
+        and asset.get("tags") == [tag, "短剧"]
+        and asset.get("created_at"),
+        asset,
+    )
     found = lambda qs: [a["id"] for a in api("GET", "/api/v1/assets?" + qs)[1].get("assets", [])]
     check("按标签筛选", found(urllib.parse.urlencode({"tag": tag})) == [asset_id])
     check("按标题关键字筛选", asset_id in found(urllib.parse.urlencode({"q": f"第一集 {suffix}"})))
     check("按状态筛选", asset_id in found("status=READY&limit=50"))
     st, patched = api("PATCH", f"/api/v1/assets/{asset_id}", {"title": f"重逢（修订）{suffix}", "tags": [tag]})
-    check("PATCH 改标题和标签", st == 200 and patched.get("tags") == [tag] and patched.get("title", "").startswith("重逢（修订）"), st)
+    check(
+        "PATCH 改标题和标签",
+        st == 200 and patched.get("tags") == [tag] and patched.get("title", "").startswith("重逢（修订）"),
+        st,
+    )
     prefix = asset.get("hls_prefix")
     source_key = (asset.get("source") or {}).get("object_key")
     hls_before = s3_keys("vod-hls", prefix)
-    check("删除前 MinIO 里有源文件和转码产物", s3_keys("vod-source", source_key) == [source_key] and len(hls_before) > 3,
-          f"hls objects={len(hls_before)}")
+    check(
+        "删除前 MinIO 里有源文件和转码产物",
+        s3_keys("vod-source", source_key) == [source_key] and len(hls_before) > 3,
+        f"hls objects={len(hls_before)}",
+    )
     st, tok = api("POST", f"/api/v1/assets/{asset_id}/playback-token", {})
     master = tok.get("master_url")
     check("删除前能签播放地址", st == 200 and master, st)
@@ -151,8 +205,11 @@ def main():
     print("== 2. 删除", flush=True)
     before = used_bytes()
     st, deleted = api("DELETE", f"/api/v1/assets/{asset_id}")
-    check("DELETE 200 → DELETED（USER）", st == 200 and deleted.get("status") == "DELETED" and deleted.get("deleted_reason") == "USER",
-          (st, deleted))
+    check(
+        "DELETE 200 → DELETED（USER）",
+        st == 200 and deleted.get("status") == "DELETED" and deleted.get("deleted_reason") == "USER",
+        (st, deleted),
+    )
     check("详情 404", api("GET", f"/api/v1/assets/{asset_id}")[0] == 404)
     check("播放 token 404", api("POST", f"/api/v1/assets/{asset_id}/playback-token", {})[0] == 404)
     check("重新转码 404", api("POST", f"/api/v1/assets/{asset_id}/transcodes", {})[0] == 404)
@@ -176,7 +233,12 @@ def main():
     api("POST", f"/api/v1/jobs/{done['job_id']}/cancel")
     st, _ = api("DELETE", f"/api/v1/assets/{opened['asset_id']}")
     if st == 409:  # 任务可能已经跑完再取消返回 409；等它结束再删
-        wait(lambda: api("GET", f"/api/v1/jobs/{done['job_id']}")[1].get("status") in ("SUCCEEDED", "FAILED", "CANCELLED"), 120)
+        wait(
+            lambda: (
+                api("GET", f"/api/v1/jobs/{done['job_id']}")[1].get("status") in ("SUCCEEDED", "FAILED", "CANCELLED")
+            ),
+            120,
+        )
         st, _ = api("DELETE", f"/api/v1/assets/{opened['asset_id']}")
     check("任务结束或取消后可以删除", st == 200, st)
 

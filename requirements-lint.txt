@@ -1,0 +1,2 @@
+# 静态检查工具（plan/quality-ci）。CI 的 python job 和本地都从这里装，版本固定。
+ruff==0.17.6

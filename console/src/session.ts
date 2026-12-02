@@ -9,7 +9,10 @@ function read(key: string) {
   try { return sessionStorage.getItem(key) || ""; } catch { return ""; }
 }
 function write(key: string, value: string) {
-  try { value ? sessionStorage.setItem(key, value) : sessionStorage.removeItem(key); } catch { /* 隐私模式 */ }
+  try {
+    if (value) sessionStorage.setItem(key, value);
+    else sessionStorage.removeItem(key);
+  } catch { /* 隐私模式 */ }
 }
 
 export const session = reactive({

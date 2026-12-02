@@ -17,7 +17,8 @@ class ApiKeyCacheMysqlTest extends ApiKeyCacheContract {
 
     static DriverManagerDataSource ds(String database) {
         String base = System.getenv("VOD_TEST_MYSQL_URL").replaceAll("/+$", "");
-        return new DriverManagerDataSource(base + "/" + database + "?allowPublicKeyRetrieval=true&useSSL=false",
+        return new DriverManagerDataSource(
+                base + "/" + database + "?allowPublicKeyRetrieval=true&useSSL=false",
                 System.getenv().getOrDefault("VOD_TEST_MYSQL_USER", "root"),
                 System.getenv().getOrDefault("VOD_TEST_MYSQL_PASSWORD", ""));
     }

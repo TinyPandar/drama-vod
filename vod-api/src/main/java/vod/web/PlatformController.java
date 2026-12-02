@@ -1,6 +1,7 @@
 package vod.web;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -13,8 +14,6 @@ import vod.auth.TenantPrincipal;
 import vod.usage.UsageService;
 import vod.webhook.WebhookService;
 
-import java.util.Map;
-
 /** 租户侧 Webhook 与用量。Phase 2 起这两组接口不要求 scope（只要有效 key），Phase 5 保持不变。 */
 @RestController
 public class PlatformController {
@@ -22,8 +21,8 @@ public class PlatformController {
     private final UsageService usage;
     private final int maxPageSize;
 
-    public PlatformController(WebhookService webhooks, UsageService usage,
-                              @Value("${vod.api.page-size-max:100}") int maxPageSize) {
+    public PlatformController(
+            WebhookService webhooks, UsageService usage, @Value("${vod.api.page-size-max:100}") int maxPageSize) {
         this.webhooks = webhooks;
         this.usage = usage;
         this.maxPageSize = maxPageSize;
@@ -54,18 +53,19 @@ public class PlatformController {
 
     /** 本租户的投递记录（最新在前），可按端点或任务过滤。不含签名密钥。 */
     @GetMapping("/api/v1/webhook-deliveries")
-    public Map<String, Object> deliveries(HttpServletRequest request,
-                                          @RequestParam(value = "endpoint_id", required = false) Long endpointId,
-                                          @RequestParam(value = "job_id", required = false) Long jobId,
-                                          @RequestParam(value = "limit", required = false) Integer limit) {
+    public Map<String, Object> deliveries(
+            HttpServletRequest request,
+            @RequestParam(value = "endpoint_id", required = false) Long endpointId,
+            @RequestParam(value = "job_id", required = false) Long jobId,
+            @RequestParam(value = "limit", required = false) Integer limit) {
         int size = limit == null ? 50 : Math.min(Math.max(1, limit), maxPageSize);
         return Map.of("deliveries", webhooks.deliveries(tenant(request).tenantId(), endpointId, jobId, size));
     }
 
     /** 今天的计数（原有顶层字段不变）+ 配额、已用存储、并发占用；?days=N 加最近 N 天历史（上限可配）。 */
     @GetMapping("/api/v1/usage")
-    public Map<String, Object> usage(HttpServletRequest request,
-                                     @RequestParam(value = "days", required = false) Integer days) {
+    public Map<String, Object> usage(
+            HttpServletRequest request, @RequestParam(value = "days", required = false) Integer days) {
         return usage.summary(tenant(request).tenantId(), days);
     }
 

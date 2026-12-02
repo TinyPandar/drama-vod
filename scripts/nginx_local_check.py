@@ -7,8 +7,22 @@
 
   python3 scripts/nginx_local_check.py [--nginx /opt/homebrew/bin/nginx]
 """
-import argparse, base64, hashlib, http.server, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
-import urllib.error, urllib.request
+
+import argparse
+import base64
+import hashlib
+import http.server
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SECRET = "local-check-hls-secret-0123456789abcdef"
@@ -59,7 +73,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
                 return self.reply(403, b"origin denied")
             if "missing" in self.path:
                 return self.reply(404, b"nope")
-            body = (b"#EXTM3U\n" if self.path.endswith(".m3u8") else bytes(range(256)) * 8)
+            body = b"#EXTM3U\n" if self.path.endswith(".m3u8") else bytes(range(256)) * 8
             extra = {"Content-Type": "image/jpeg"} if self.path.endswith(".jpg") else {}
             if "/nolen/" in self.path:
                 # 对照组：模拟修复前的 FastAPI StreamingResponse（不带 Content-Length，靠关连接结束）
@@ -76,8 +90,15 @@ class Origin(http.server.BaseHTTPRequestHandler):
         # 模拟 MinIO：预签名 PUT（含 multipart 分片）回 ETag，并且自己也带一份 CORS 头（网关必须隐藏掉）
         Origin.hits.append(self.path)
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        self.reply(200, b"", {"ETag": '"0123abcd"', "Access-Control-Allow-Origin": self.headers.get("Origin") or "*",
-                              "Access-Control-Expose-Headers": "Date, Server"})
+        self.reply(
+            200,
+            b"",
+            {
+                "ETag": '"0123abcd"',
+                "Access-Control-Allow-Origin": self.headers.get("Origin") or "*",
+                "Access-Control-Expose-Headers": "Date, Server",
+            },
+        )
 
     def do_POST(self):
         Origin.hits.append(self.path)
@@ -100,10 +121,23 @@ class Origin(http.server.BaseHTTPRequestHandler):
 def render(tmp, ports, env_overrides):
     conf_dir = os.path.join(tmp, "conf.d")
     os.makedirs(conf_dir)
-    env = {"PATH": os.environ.get("PATH", ""), "HLS_SECRET": SECRET, "ORIGIN_SECRET": ORIGIN, "VOD_ENV": "dev",
-           "VOD_CORS_ORIGINS": ALLOWED, "VOD_NGINX_CONF_DIR": conf_dir, **env_overrides}
-    out = subprocess.run(["sh", "-c", ". ./nginx/entrypoint.d/05-vod-env.envsh && env"], cwd=ROOT, env=env,
-                         capture_output=True, text=True, check=True).stdout
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HLS_SECRET": SECRET,
+        "ORIGIN_SECRET": ORIGIN,
+        "VOD_ENV": "dev",
+        "VOD_CORS_ORIGINS": ALLOWED,
+        "VOD_NGINX_CONF_DIR": conf_dir,
+        **env_overrides,
+    }
+    out = subprocess.run(
+        ["sh", "-c", ". ./nginx/entrypoint.d/05-vod-env.envsh && env"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     defined = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
     text = open(os.path.join(ROOT, "nginx", "templates", "default.conf.template"), encoding="utf-8").read()
     for name in sorted(defined, key=len, reverse=True):  # 与 envsubst 一样：只换已定义变量
@@ -113,14 +147,16 @@ def render(tmp, ports, env_overrides):
     left = sorted(set(re.findall(r"\$\{([A-Z_][A-Z0-9_]*)\}", text)))
     if left:
         raise SystemExit(f"template variables without values: {left}")
-    text = (text.replace("listen 8080;", f"listen 127.0.0.1:{ports['http']};")
-            .replace("listen 9000;", f"listen 127.0.0.1:{ports['upload']};")
-            .replace("server api:8000", f"server 127.0.0.1:{ports['origin']}")  # plan/capacity：现在带 resolve
-            .replace("server minio:9000;", f"server 127.0.0.1:{ports['origin']};")
-            .replace("vod-api:8001", f"127.0.0.1:{ports['vodapi']}")
-            .replace("/var/cache/nginx/hls", os.path.join(tmp, "cache"))
-            .replace("/var/log/nginx/access.log", os.path.join(tmp, "access.log"))
-            .replace("/usr/share/nginx/html", os.path.join(ROOT, "nginx", "html")))
+    text = (
+        text.replace("listen 8080;", f"listen 127.0.0.1:{ports['http']};")
+        .replace("listen 9000;", f"listen 127.0.0.1:{ports['upload']};")
+        .replace("server api:8000", f"server 127.0.0.1:{ports['origin']}")  # plan/capacity：现在带 resolve
+        .replace("server minio:9000;", f"server 127.0.0.1:{ports['origin']};")
+        .replace("vod-api:8001", f"127.0.0.1:{ports['vodapi']}")
+        .replace("/var/cache/nginx/hls", os.path.join(tmp, "cache"))
+        .replace("/var/log/nginx/access.log", os.path.join(tmp, "access.log"))
+        .replace("/usr/share/nginx/html", os.path.join(ROOT, "nginx", "html"))
+    )
     open(os.path.join(conf_dir, "default.conf"), "w", encoding="utf-8").write(text)
     main_conf = os.path.join(tmp, "nginx.conf")
     open(main_conf, "w").write(f"""
@@ -192,8 +228,12 @@ def run_upload_checks(port):
     check("upload gateway single Allow-Origin", acao == [ALLOWED], acao)
     expose = h.get_all("Access-Control-Expose-Headers") or []
     check("upload gateway exposes ETag", expose == ["ETag"], expose)
-    st, h, _ = req(port, "/vod-source/raw/t1/9/source.mp4", method="OPTIONS",
-                   headers={"Origin": ALLOWED, "Access-Control-Request-Method": "PUT"})
+    st, h, _ = req(
+        port,
+        "/vod-source/raw/t1/9/source.mp4",
+        method="OPTIONS",
+        headers={"Origin": ALLOWED, "Access-Control-Request-Method": "PUT"},
+    )
     check("upload gateway preflight 204", st == 204 and "PUT" in (h.get("Access-Control-Allow-Methods") or ""), st)
     st, _, _ = req(port, "/vod-source/raw/t1/9/source.mp4?uploadId=abc")
     check("upload gateway still rejects GET", st == 403, st)
@@ -209,91 +249,176 @@ def run_checks(port):
     check("gen master 200 MISS", st == 200 and h.get("X-Cache-Status") == "MISS", f"{st} {h.get('X-Cache-Status')}")
     check("gen origin path carries gen", Origin.hits == ["/internal/origin/v1/12/34-2/master.m3u8"], Origin.hits)
     cc = h.get_all("Cache-Control") or []
-    check("gen Cache-Control public immutable (single header)",
-          len(cc) == 1 and cc[0] == "public, max-age=86400, immutable", cc)
-    check("gen CORS echoes allowed origin", h.get("Access-Control-Allow-Origin") == ALLOWED, h.get("Access-Control-Allow-Origin"))
+    check(
+        "gen Cache-Control public immutable (single header)",
+        len(cc) == 1 and cc[0] == "public, max-age=86400, immutable",
+        cc,
+    )
+    check(
+        "gen CORS echoes allowed origin",
+        h.get("Access-Control-Allow-Origin") == ALLOWED,
+        h.get("Access-Control-Allow-Origin"),
+    )
     st, h, _ = req(port, gen_url(exp + 1, 12, "34-2"))  # 另一个签名/过期时间
     check("gen master HIT across signatures", st == 200 and h.get("X-Cache-Status") == "HIT", h.get("X-Cache-Status"))
     st, h, _ = req(port, gen_url(exp, 12, "34-3"))
-    check("cache key includes gen (other gen MISS)", st == 200 and h.get("X-Cache-Status") == "MISS", h.get("X-Cache-Status"))
+    check(
+        "cache key includes gen (other gen MISS)",
+        st == 200 and h.get("X-Cache-Status") == "MISS",
+        h.get("X-Cache-Status"),
+    )
     st, h, _ = req(port, gen_url(exp, 12, "34-2"), headers={"Origin": "https://evil.example.com"})
-    check("gen CORS omitted for other origins", h.get("Access-Control-Allow-Origin") is None, h.get("Access-Control-Allow-Origin"))
+    check(
+        "gen CORS omitted for other origins",
+        h.get("Access-Control-Allow-Origin") is None,
+        h.get("Access-Control-Allow-Origin"),
+    )
 
     seg = gen_url(exp, 12, "34-2", "720p/seg_00000.ts")
     st1, h1, _ = req(port, seg, headers={"Range": "bytes=0-99"})
     st2, h2, body = req(port, seg, headers={"Range": "bytes=0-99"})
-    check("Range on cache HIT is 206", st2 == 206 and h2.get("X-Cache-Status") == "HIT" and len(body) == 100
-          and (h2.get("Content-Range") or "").startswith("bytes 0-99/"),
-          f"miss={st1}/{h1.get('X-Cache-Status')} hit={st2}/{h2.get('X-Cache-Status')} {h2.get('Content-Range')}")
+    check(
+        "Range on cache HIT is 206",
+        st2 == 206
+        and h2.get("X-Cache-Status") == "HIT"
+        and len(body) == 100
+        and (h2.get("Content-Range") or "").startswith("bytes 0-99/"),
+        f"miss={st1}/{h1.get('X-Cache-Status')} hit={st2}/{h2.get('X-Cache-Status')} {h2.get('Content-Range')}",
+    )
     st3, h3, body3 = req(port, seg, headers={"Range": "bytes=100-199,300-399"})
     check("multi-range on HIT also served by nginx", st3 == 206, st3)
-    check("206 keeps immutable Cache-Control", h2.get("Cache-Control") == "public, max-age=86400, immutable",
-          h2.get("Cache-Control"))
+    check(
+        "206 keeps immutable Cache-Control",
+        h2.get("Cache-Control") == "public, max-age=86400, immutable",
+        h2.get("Cache-Control"),
+    )
     # 不带 Range 先把对象拉进缓存，再在 HIT 上请求中间一段和末尾一段，核对 Content-Range 与正文
     full_seg = gen_url(exp, 12, "34-2", "480p/seg_00000.ts")
     full = bytes(range(256)) * 8
     st0, h0, b0 = req(port, full_seg)
-    check("origin Content-Length passes through on MISS", st0 == 200 and h0.get("X-Cache-Status") == "MISS"
-          and h0.get("Content-Length") == str(len(full)) and b0 == full, f"{st0} {h0.get('X-Cache-Status')} {h0.get('Content-Length')}")
+    check(
+        "origin Content-Length passes through on MISS",
+        st0 == 200 and h0.get("X-Cache-Status") == "MISS" and h0.get("Content-Length") == str(len(full)) and b0 == full,
+        f"{st0} {h0.get('X-Cache-Status')} {h0.get('Content-Length')}",
+    )
     for rng, lo, hi in (("bytes=1000-1099", 1000, 1099), ("bytes=-48", len(full) - 48, len(full) - 1)):
         st, h, b = req(port, full_seg, headers={"Range": rng})
-        check(f"HIT {rng} is 206 with exact Content-Range", st == 206 and h.get("X-Cache-Status") == "HIT"
-              and h.get("Content-Range") == f"bytes {lo}-{hi}/{len(full)}" and b == full[lo:hi + 1],
-              f"{st} {h.get('X-Cache-Status')} {h.get('Content-Range')} len={len(b)}")
+        check(
+            f"HIT {rng} is 206 with exact Content-Range",
+            st == 206
+            and h.get("X-Cache-Status") == "HIT"
+            and h.get("Content-Range") == f"bytes {lo}-{hi}/{len(full)}"
+            and b == full[lo : hi + 1],
+            f"{st} {h.get('X-Cache-Status')} {h.get('Content-Range')} len={len(b)}",
+        )
 
     # 对照：回源不带 Content-Length（修复前的 FastAPI 行为）。缓存命中后 Range 拿不到 206，
     # 说明上面的 206 断言确实依赖回源 Content-Length，假回源不再掩盖这个问题。
     nolen = gen_url(exp, 12, "34-2", "nolen/seg_00000.ts")
     stn0, hn0, bn0 = req(port, nolen)
     stn, hn, bn = req(port, nolen, headers={"Range": "bytes=0-99"})
-    check("control: origin without Content-Length -> HIT Range not 206", stn0 == 200 and bn0 == full
-          and hn.get("X-Cache-Status") == "HIT" and stn == 200 and hn.get("Content-Range") is None and bn == full,
-          f"miss={stn0} hit={stn}/{hn.get('X-Cache-Status')} {hn.get('Content-Range')} len={len(bn)}")
+    check(
+        "control: origin without Content-Length -> HIT Range not 206",
+        stn0 == 200
+        and bn0 == full
+        and hn.get("X-Cache-Status") == "HIT"
+        and stn == 200
+        and hn.get("Content-Range") is None
+        and bn == full,
+        f"miss={stn0} hit={stn}/{hn.get('X-Cache-Status')} {hn.get('Content-Range')} len={len(bn)}",
+    )
 
     # ---- Phase 6：封面在同一 gen 目录，签名与 master 相同 ----
     Origin.hits.clear()
     st, h, _ = req(port, gen_url(exp, 12, "34-2", "poster.jpg"))
-    check("gen poster.jpg 200 image/jpeg via origin", st == 200 and h.get("Content-Type") == "image/jpeg"
-          and Origin.hits == ["/internal/origin/v1/12/34-2/poster.jpg"], f"{st} {h.get('Content-Type')} {Origin.hits}")
-    check("gen poster.jpg immutable", h.get("Cache-Control") == "public, max-age=86400, immutable", h.get("Cache-Control"))
+    check(
+        "gen poster.jpg 200 image/jpeg via origin",
+        st == 200
+        and h.get("Content-Type") == "image/jpeg"
+        and Origin.hits == ["/internal/origin/v1/12/34-2/poster.jpg"],
+        f"{st} {h.get('Content-Type')} {Origin.hits}",
+    )
+    check(
+        "gen poster.jpg immutable", h.get("Cache-Control") == "public, max-age=86400, immutable", h.get("Cache-Control")
+    )
     st, _, _ = req(port, gen_url(exp, 12, "34-2", "poster.jpg").replace("/34-2/", "/34-3/"))
     check("poster signed for one gen is 403 on another gen", st == 403, st)
 
     st, h, _ = req(port, gen_url(exp, 12, "34-2").replace("/hls/v1/", "/hls/v1/A", 1))
-    check("forged gen signature 403 no-store", st == 403 and h.get("Cache-Control") == "no-store", f"{st} {h.get('Cache-Control')}")
+    check(
+        "forged gen signature 403 no-store",
+        st == 403 and h.get("Cache-Control") == "no-store",
+        f"{st} {h.get('Cache-Control')}",
+    )
     st, h, _ = req(port, gen_url(now - 10, 12, "34-2"))
-    check("expired gen URL 410 no-store", st == 410 and h.get("Cache-Control") == "no-store", f"{st} {h.get('Cache-Control')}")
+    check(
+        "expired gen URL 410 no-store",
+        st == 410 and h.get("Cache-Control") == "no-store",
+        f"{st} {h.get('Cache-Control')}",
+    )
     asset_sig = sig(f"{exp}/v1/12 {SECRET}")
     st, _, _ = req(port, f"/hls/v1/{asset_sig}/{exp}/12/34-2/master.m3u8")
     check("asset-level signature cannot read a gen directory", st == 403, st)
     forged_gen = gen_url(exp, 12, "34-2").replace("/34-2/", "/34-9/")
     check("signature bound to gen (swap gen -> 403)", req(port, forged_gen)[0] == 403)
     st, h, _ = req(port, gen_url(exp, 12, "34-2", "missing.ts"))
-    check("origin 404 on gen path is no-store", st == 404 and h.get("Cache-Control") == "no-store", f"{st} {h.get('Cache-Control')}")
-    st, h, _ = req(port, gen_url(exp, 12, "34-2"), method="OPTIONS",
-                   headers={"Origin": ALLOWED, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "range"})
-    check("gen preflight 204 with CORS", st == 204 and h.get("Access-Control-Allow-Origin") == ALLOWED
-          and "GET" in (h.get("Access-Control-Allow-Methods") or ""), f"{st} {dict(h)}")
+    check(
+        "origin 404 on gen path is no-store",
+        st == 404 and h.get("Cache-Control") == "no-store",
+        f"{st} {h.get('Cache-Control')}",
+    )
+    st, h, _ = req(
+        port,
+        gen_url(exp, 12, "34-2"),
+        method="OPTIONS",
+        headers={"Origin": ALLOWED, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "range"},
+    )
+    check(
+        "gen preflight 204 with CORS",
+        st == 204
+        and h.get("Access-Control-Allow-Origin") == ALLOWED
+        and "GET" in (h.get("Access-Control-Allow-Methods") or ""),
+        f"{st} {dict(h)}",
+    )
 
     # ---- Phase 4 之前的固定前缀 Core 路径：URL 形状不变 ----
     st, h, _ = req(port, v1_url(exp, 7))
-    check("fixed-prefix v1 master 200, short TTL", st == 200 and h.get("Cache-Control") == "public, max-age=10",
-          f"{st} {h.get('Cache-Control')}")
+    check(
+        "fixed-prefix v1 master 200, short TTL",
+        st == 200 and h.get("Cache-Control") == "public, max-age=10",
+        f"{st} {h.get('Cache-Control')}",
+    )
     st, h, _ = req(port, v1_url(exp, 7, "720p/seg_00000.ts"))
-    check("fixed-prefix v1 segment long TTL", st == 200 and h.get("Cache-Control") == "public, max-age=86400",
-          h.get("Cache-Control"))
+    check(
+        "fixed-prefix v1 segment long TTL",
+        st == 200 and h.get("Cache-Control") == "public, max-age=86400",
+        h.get("Cache-Control"),
+    )
     st, h, _ = req(port, v1_url(exp, 7).replace("/hls/v1/", "/hls/v1/A", 1))
-    check("fixed-prefix v1 forged 403 no-store", st == 403 and h.get("Cache-Control") == "no-store", f"{st} {h.get('Cache-Control')}")
+    check(
+        "fixed-prefix v1 forged 403 no-store",
+        st == 403 and h.get("Cache-Control") == "no-store",
+        f"{st} {h.get('Cache-Control')}",
+    )
     st, h, _ = req(port, v1_url(now - 10, 7))
-    check("fixed-prefix v1 expired 410 no-store", st == 410 and h.get("Cache-Control") == "no-store", f"{st} {h.get('Cache-Control')}")
+    check(
+        "fixed-prefix v1 expired 410 no-store",
+        st == 410 and h.get("Cache-Control") == "no-store",
+        f"{st} {h.get('Cache-Control')}",
+    )
 
     # ---- 旧 Demo 路由冻结：不加 Phase 4 的头 ----
     Origin.hits.clear()
     st, h, _ = req(port, legacy_url(exp, 7), headers={"Origin": ALLOWED})
     # 旧路由不隐藏也不追加 Cache-Control：回源给什么就是什么（真实 FastAPI 回源不带这个头）
-    check("legacy /hls/ unchanged (no Cache-Control/CORS added)", st == 200 and h.get_all("Cache-Control") == ["private, max-age=1"]
-          and h.get("Access-Control-Allow-Origin") is None and Origin.hits == ["/internal/origin/legacy/7/master.m3u8"],
-          f"{st} {h.get('Cache-Control')} {Origin.hits}")
+    check(
+        "legacy /hls/ unchanged (no Cache-Control/CORS added)",
+        st == 200
+        and h.get_all("Cache-Control") == ["private, max-age=1"]
+        and h.get("Access-Control-Allow-Origin") is None
+        and Origin.hits == ["/internal/origin/legacy/7/master.m3u8"],
+        f"{st} {h.get('Cache-Control')} {Origin.hits}",
+    )
     st, h, _ = req(port, legacy_url(exp, 7).replace("/hls/", "/hls/A", 1))
     check("legacy forged still 403", st == 403)
     st, h, _ = req(port, legacy_url(now - 10, 7))
@@ -307,14 +432,27 @@ def run_checks(port):
     time.sleep(1.1)
     st, h, body = req(port, "/keys/v1/5", headers={"Authorization": "Bearer x", "Origin": ALLOWED})
     cc = h.get_all("Cache-Control") or []
-    check("keys v1 proxied to vod-api, no-store private once", st == 200 and body == b"0123456789abcdef"
-          and cc == ["no-store, private"] and Origin.hits == ["/keys/v1/5"], f"{st} {cc} {Origin.hits}")
+    check(
+        "keys v1 proxied to vod-api, no-store private once",
+        st == 200 and body == b"0123456789abcdef" and cc == ["no-store, private"] and Origin.hits == ["/keys/v1/5"],
+        f"{st} {cc} {Origin.hits}",
+    )
     check("keys v1 CORS", h.get("Access-Control-Allow-Origin") == ALLOWED)
-    st, h, _ = req(port, "/keys/v1/5", method="OPTIONS",
-                   headers={"Origin": ALLOWED, "Access-Control-Request-Method": "GET",
-                            "Access-Control-Request-Headers": "authorization"})
-    check("keys v1 preflight allows Authorization", st == 204 and "Authorization" in (h.get("Access-Control-Allow-Headers") or ""),
-          f"{st} {h.get('Access-Control-Allow-Headers')}")
+    st, h, _ = req(
+        port,
+        "/keys/v1/5",
+        method="OPTIONS",
+        headers={
+            "Origin": ALLOWED,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization",
+        },
+    )
+    check(
+        "keys v1 preflight allows Authorization",
+        st == 204 and "Authorization" in (h.get("Access-Control-Allow-Headers") or ""),
+        f"{st} {h.get('Access-Control-Allow-Headers')}",
+    )
     st, _, _ = req(port, "/keys/v1/5", method="POST", data=b"")
     check("keys v1 only GET", st == 405, st)
     time.sleep(1.1)
@@ -322,11 +460,19 @@ def run_checks(port):
     check("keys v1 limit_req returns 429 when flooded", 429 in codes and codes[0] == 200, codes)
     st, h, _ = [req(port, "/keys/v1/5") for _ in range(3)][-1]
     if st == 429:
-        check("429 from limit_req is no-store", (h.get("Cache-Control") or "").startswith("no-store"), h.get("Cache-Control"))
+        check(
+            "429 from limit_req is no-store",
+            (h.get("Cache-Control") or "").startswith("no-store"),
+            h.get("Cache-Control"),
+        )
 
     # ---- QoE ----
     st, h, _ = req(port, "/api/v1/qoe", method="POST", data=b'{"x":1}', headers={"Content-Type": "text/plain"})
-    check("qoe proxied 204 no-store", st == 204 and h.get_all("Cache-Control") == ["no-store"], f"{st} {h.get_all('Cache-Control')}")
+    check(
+        "qoe proxied 204 no-store",
+        st == 204 and h.get_all("Cache-Control") == ["no-store"],
+        f"{st} {h.get_all('Cache-Control')}",
+    )
     st, h, _ = req(port, "/api/v1/qoe", method="POST", data=b"x" * 4096, headers={"Content-Type": "text/plain"})
     check("qoe body over nginx limit 413", st == 413, st)
 

@@ -1,18 +1,17 @@
 package vod.upload;
 
-import org.flywaydb.core.Flyway;
-import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
-
-import java.sql.Timestamp;
-import java.time.Instant;
-import java.util.Map;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Map;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 /** 先迁到 V4 写入旧数据，再迁到最新，核对 V5+ 的回填结果。 */
 class StorageObjectBackfillTest {
@@ -34,7 +33,7 @@ class StorageObjectBackfillTest {
         Instant before = Instant.now();
         Flyway.configure().dataSource(ds).load().migrate();
 
-        for (long assetId : new long[]{10, 11, 12}) {
+        for (long assetId : new long[] {10, 11, 12}) {
             Map<String, Object> row = jdbc.queryForMap(
                     "SELECT a.tenant_id, a.source_bucket, a.source_key, a.source_size, "
                             + "o.tenant_id AS o_tenant, o.bucket, o.object_key, o.size, o.role "
@@ -47,9 +46,13 @@ class StorageObjectBackfillTest {
             assertEquals("SOURCE", row.get("role"));
         }
         assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM vod_storage_object", Integer.class));
-        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM vod_media_asset WHERE source_object_id IS NULL", Integer.class));
+        assertEquals(
+                0,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM vod_media_asset WHERE source_object_id IS NULL", Integer.class));
 
-        Map<String, Object> session = jdbc.queryForMap("SELECT object_key, expires_at, checksum FROM vod_upload_session WHERE id = 5");
+        Map<String, Object> session =
+                jdbc.queryForMap("SELECT object_key, expires_at, checksum FROM vod_upload_session WHERE id = 5");
         assertEquals("raw/t1/11/source.mp4", session.get("object_key"));
         assertNotNull(session.get("expires_at"));
         // 旧会话按迁移时刻视为到期。

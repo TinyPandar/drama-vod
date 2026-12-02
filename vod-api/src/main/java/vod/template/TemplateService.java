@@ -3,16 +3,6 @@ package vod.template;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import vod.admin.TenantAdminService;
-import vod.tenant.TenantGuard;
-import vod.upload.UploadService;
-
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.sql.Timestamp;
@@ -23,6 +13,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import vod.admin.TenantAdminService;
+import vod.tenant.TenantGuard;
+import vod.upload.UploadService;
 
 /**
  * 转码模板（vod_transcode_template，V12）。tenant_id = 0 是系统模板；模板 name 就是任务的 profile，
@@ -39,26 +38,44 @@ public class TemplateService {
     private static final Pattern RUNG_NAME = Pattern.compile("[0-9]{2,4}p");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final RowMapper<Template> ROW = (rs, n) -> new Template(
-            rs.getLong("id"), rs.getLong("tenant_id"), rs.getString("name"), rs.getString("description"),
-            rs.getString("video_codec"), rs.getString("container"), rs.getString("ladder_json"), rs.getInt("audio_kbps"),
-            rs.getString("status"), rs.getTimestamp("updated_at"));
-    private static final String SELECT = "SELECT id, tenant_id, name, description, video_codec, container, ladder_json, "
-            + "audio_kbps, status, updated_at FROM vod_transcode_template";
+            rs.getLong("id"),
+            rs.getLong("tenant_id"),
+            rs.getString("name"),
+            rs.getString("description"),
+            rs.getString("video_codec"),
+            rs.getString("container"),
+            rs.getString("ladder_json"),
+            rs.getInt("audio_kbps"),
+            rs.getString("status"),
+            rs.getTimestamp("updated_at"));
+    private static final String SELECT =
+            "SELECT id, tenant_id, name, description, video_codec, container, ladder_json, "
+                    + "audio_kbps, status, updated_at FROM vod_transcode_template";
 
     private final JdbcTemplate jdbc;
     private final String defaultName;
     private final boolean allowSystemEdit;
 
-    public TemplateService(JdbcTemplate jdbc,
-                           @Value("${vod.template.default-name:ladder_v1}") String defaultName,
-                           @Value("${vod.template.allow-system-edit:false}") boolean allowSystemEdit) {
+    public TemplateService(
+            JdbcTemplate jdbc,
+            @Value("${vod.template.default-name:ladder_v1}") String defaultName,
+            @Value("${vod.template.allow-system-edit:false}") boolean allowSystemEdit) {
         this.jdbc = jdbc;
         this.defaultName = defaultName;
         this.allowSystemEdit = allowSystemEdit;
     }
 
-    public record Template(long id, long tenantId, String name, String description, String videoCodec, String container,
-                           String ladderJson, int audioKbps, String status, Timestamp updatedAt) {
+    public record Template(
+            long id,
+            long tenantId,
+            String name,
+            String description,
+            String videoCodec,
+            String container,
+            String ladderJson,
+            int audioKbps,
+            String status,
+            Timestamp updatedAt) {
         public Map<String, Object> view() {
             var out = new LinkedHashMap<String, Object>();
             out.put("id", id);
@@ -75,29 +92,44 @@ public class TemplateService {
             }
             out.put("audio_kbps", audioKbps);
             out.put("status", status);
-            out.put("updated_at", updatedAt == null ? null : updatedAt.toInstant().toString());
+            out.put(
+                    "updated_at",
+                    updatedAt == null ? null : updatedAt.toInstant().toString());
             return out;
         }
     }
 
     /** 租户可见：系统模板 + 自己的模板（只列 ACTIVE）。 */
     public List<Map<String, Object>> visible(long tenantId) {
-        return jdbc.query(SELECT + " WHERE tenant_id IN (?, ?) AND status = 'ACTIVE' ORDER BY tenant_id, id", ROW,
-                SYSTEM_TENANT, tenantId).stream().map(Template::view).toList();
+        return jdbc
+                .query(
+                        SELECT + " WHERE tenant_id IN (?, ?) AND status = 'ACTIVE' ORDER BY tenant_id, id",
+                        ROW,
+                        SYSTEM_TENANT,
+                        tenantId)
+                .stream()
+                .map(Template::view)
+                .toList();
     }
 
     /** 管理端：tenantId 为 null 列全部。 */
     public List<Map<String, Object>> all(Long tenantId) {
-        var rows = tenantId == null ? jdbc.query(SELECT + " ORDER BY tenant_id, id", ROW)
-                : jdbc.query(SELECT + " WHERE tenant_id IN (?, ?) ORDER BY tenant_id, id", ROW, SYSTEM_TENANT, tenantId);
+        var rows = tenantId == null
+                ? jdbc.query(SELECT + " ORDER BY tenant_id, id", ROW)
+                : jdbc.query(
+                        SELECT + " WHERE tenant_id IN (?, ?) ORDER BY tenant_id, id", ROW, SYSTEM_TENANT, tenantId);
         return rows.stream().map(Template::view).toList();
     }
 
     /** 发起转码时解析模板：name 为空用默认模板；只认系统模板和本租户的 ACTIVE 模板，别人的模板当不存在（404）。 */
     public Template resolve(long tenantId, String name) {
         String wanted = name == null || name.isBlank() ? defaultName : name.trim();
-        var rows = jdbc.query(SELECT + " WHERE tenant_id IN (?, ?) AND name = ? AND status = 'ACTIVE' ORDER BY tenant_id DESC",
-                ROW, SYSTEM_TENANT, tenantId, wanted);
+        var rows = jdbc.query(
+                SELECT + " WHERE tenant_id IN (?, ?) AND name = ? AND status = 'ACTIVE' ORDER BY tenant_id DESC",
+                ROW,
+                SYSTEM_TENANT,
+                tenantId,
+                wanted);
         if (rows.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         return rows.get(0);
     }
@@ -113,15 +145,24 @@ public class TemplateService {
         if (!(rawName instanceof String name) || !TEMPLATE_NAME.matcher(name).matches()) {
             throw new IllegalArgumentException("name must match [a-z0-9_]{1,32}");
         }
-        Integer clash = jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_template WHERE name = ? AND tenant_id IN (?, ?)",
-                Integer.class, name, SYSTEM_TENANT, tenantId);
+        Integer clash = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM vod_transcode_template WHERE name = ? AND tenant_id IN (?, ?)",
+                Integer.class,
+                name,
+                SYSTEM_TENANT,
+                tenantId);
         if (clash != null && clash > 0) throw new UploadService.ConflictException("template name already used");
         checkCodec(body);
         String ladder = ladderJson(body.get("ladder"));
         int audio = audioKbps(body.get("audio_kbps"), 96);
         String description = description(body.get("description"));
-        long id = insert("INSERT INTO vod_transcode_template(tenant_id, name, description, ladder_json, audio_kbps) VALUES (?,?,?,?,?)",
-                tenantId, name, description, ladder, audio);
+        long id = insert(
+                "INSERT INTO vod_transcode_template(tenant_id, name, description, ladder_json, audio_kbps) VALUES (?,?,?,?,?)",
+                tenantId,
+                name,
+                description,
+                ladder,
+                audio);
         return byId(id).view();
     }
 
@@ -130,7 +171,8 @@ public class TemplateService {
     public Map<String, Object> update(long id, Map<String, Object> body) {
         Template t = byId(id);
         if (t.tenantId() == SYSTEM_TENANT && !allowSystemEdit) {
-            throw new UploadService.ConflictException("system templates are read-only (vod.template.allow-system-edit=false)");
+            throw new UploadService.ConflictException(
+                    "system templates are read-only (vod.template.allow-system-edit=false)");
         }
         if (body == null) body = Map.of();
         checkCodec(body);
@@ -140,14 +182,21 @@ public class TemplateService {
         String status = t.status();
         if (body.containsKey("status")) {
             Object s = body.get("status");
-            if (!"ACTIVE".equals(s) && !"DISABLED".equals(s)) throw new IllegalArgumentException("status must be ACTIVE or DISABLED");
+            if (!"ACTIVE".equals(s) && !"DISABLED".equals(s))
+                throw new IllegalArgumentException("status must be ACTIVE or DISABLED");
             if (t.tenantId() == SYSTEM_TENANT && t.name().equals(defaultName) && "DISABLED".equals(s)) {
                 throw new UploadService.ConflictException("default template cannot be disabled");
             }
             status = (String) s;
         }
-        jdbc.update("UPDATE vod_transcode_template SET ladder_json = ?, audio_kbps = ?, description = ?, status = ?, "
-                + "updated_at = CURRENT_TIMESTAMP WHERE id = ?", ladder, audio, description, status, id);
+        jdbc.update(
+                "UPDATE vod_transcode_template SET ladder_json = ?, audio_kbps = ?, description = ?, status = ?, "
+                        + "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                ladder,
+                audio,
+                description,
+                status,
+                id);
         return byId(id).view();
     }
 
@@ -159,20 +208,24 @@ public class TemplateService {
 
     private static void checkCodec(Map<String, Object> body) {
         Object codec = body.get("video_codec");
-        if (codec != null && !"h264".equals(codec)) throw new IllegalArgumentException("only video_codec=h264 is supported");
+        if (codec != null && !"h264".equals(codec))
+            throw new IllegalArgumentException("only video_codec=h264 is supported");
         Object container = body.get("container");
-        if (container != null && !"hls_ts".equals(container)) throw new IllegalArgumentException("only container=hls_ts is supported");
+        if (container != null && !"hls_ts".equals(container))
+            throw new IllegalArgumentException("only container=hls_ts is supported");
     }
 
     private static String description(Object raw) {
         if (raw == null) return null;
-        if (!(raw instanceof String s) || s.length() > 200) throw new IllegalArgumentException("description must be a string up to 200 chars");
+        if (!(raw instanceof String s) || s.length() > 200)
+            throw new IllegalArgumentException("description must be a string up to 200 chars");
         return s;
     }
 
     private static int audioKbps(Object raw, int fallback) {
         if (raw == null) return fallback;
-        if (!(raw instanceof Integer v) || v < 32 || v > 320) throw new IllegalArgumentException("audio_kbps must be an integer in 32..320");
+        if (!(raw instanceof Integer v) || v < 32 || v > 320)
+            throw new IllegalArgumentException("audio_kbps must be an integer in 32..320");
         return v;
     }
 
@@ -221,11 +274,13 @@ public class TemplateService {
 
     private long insert(String sql, Object... args) {
         var keys = new GeneratedKeyHolder();
-        jdbc.update(con -> {
-            PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
-            for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
-            return ps;
-        }, keys);
+        jdbc.update(
+                con -> {
+                    PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+                    for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
+                    return ps;
+                },
+                keys);
         return UploadService.generatedId(keys);
     }
 

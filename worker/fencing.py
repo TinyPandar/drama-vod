@@ -7,6 +7,7 @@ MySQL 的 affected rows 语义：PyMySQL 默认不带 CLIENT_FOUND_ROWS，只统
 值本来就相同时返回 0。这里的条件 UPDATE 尽量让「匹配」必然伴随「变化」（claim_version+1、状态变化），
 做不到的（资产状态、续租）在返回 0 时再 SELECT 确认一次。scripts/test_fencing_mysql.py 在真实 MySQL 上核对。
 """
+
 import output_prefix
 from job_route import job_table, updates_episode
 
@@ -23,7 +24,8 @@ def update_asset_status(c, origin, asset_id, job_id, version, status):
     n = c.execute(
         f"UPDATE {asset} a JOIN {job_table(origin)} j ON j.asset_id=a.id "
         f"SET a.status=%s WHERE a.id=%s AND j.id=%s AND j.claim_version=%s{keep_ready}",
-        (status, asset_id, job_id, version))
+        (status, asset_id, job_id, version),
+    )
     if n == 0:
         # MySQL 只统计实际变化的行：状态本来就是目标值时也是 0。再确认一次围栏，
         # 避免把"重试时资产已经是 TRANSCODING"误判成围栏丢失。
@@ -61,7 +63,8 @@ def _fence_held(c, origin, asset_id, job_id, version):
     c.execute(
         f"SELECT 1 FROM {ASSET_TABLE[origin]} a JOIN {job_table(origin)} j ON j.asset_id=a.id "
         "WHERE a.id=%s AND j.id=%s AND j.claim_version=%s LIMIT 1",
-        (asset_id, job_id, version))
+        (asset_id, job_id, version),
+    )
     return c.fetchone() is not None
 
 
@@ -87,9 +90,11 @@ EVENT_FAILED = "transcode.failed"
 def insert_event(c, job_id, event_type, reason=None):
     """Phase 5：在调用方事务里记一条 Webhook 事件（vod_webhook_event，V12），由 vod-api 的 WebhookDispatcher 异步投递。
     任务字段当场从 vod_transcode_job 取（与 vod-api WebhookEvents.recordForJob 同一条 SQL 形状）。不发 HTTP、不写 vod_outbox。"""
-    c.execute("INSERT INTO vod_webhook_event(tenant_id, event_type, job_id, asset_id, claim_version, error_code, reason) "
-              "SELECT tenant_id, %s, id, asset_id, claim_version, error_code, %s FROM vod_transcode_job WHERE id=%s",
-              (event_type, reason, job_id))
+    c.execute(
+        "INSERT INTO vod_webhook_event(tenant_id, event_type, job_id, asset_id, claim_version, error_code, reason) "
+        "SELECT tenant_id, %s, id, asset_id, claim_version, error_code, %s FROM vod_transcode_job WHERE id=%s",
+        (event_type, reason, job_id),
+    )
 
 
 def _core_touch(origin):
@@ -108,7 +113,8 @@ def claim(c, origin, job_id, worker_id, lease_seconds):
         f"UPDATE {job_table(origin)} SET status='RUNNING', attempts=attempts+1, worker_id=%s, "
         f"claim_version=claim_version+1, locked_until=NOW() + INTERVAL %s SECOND{extra} "
         "WHERE id=%s AND (status IN ('PENDING','RETRYING') OR (status='RUNNING' AND locked_until < NOW()))",
-        (worker_id, int(lease_seconds), job_id))
+        (worker_id, int(lease_seconds), job_id),
+    )
     return n == 1
 
 
@@ -125,14 +131,16 @@ def release_lease(c, origin, job_id, version):
         f"UPDATE {job_table(origin)} SET status='PENDING', claim_version=claim_version+1, "
         f"attempts=GREATEST(attempts-1, 0), locked_until=NULL, worker_id=NULL{extra} "
         "WHERE id=%s AND claim_version=%s AND status='RUNNING'",
-        (job_id, version))
+        (job_id, version),
+    )
     return n == 1
 
 
 def fence_held(c, origin, job_id, version):
     """任务仍是 RUNNING 且 claim_version 没变。取消会把状态改成 CANCELLED 并 +1 版本。"""
-    c.execute(f"SELECT 1 FROM {job_table(origin)} WHERE id=%s AND claim_version=%s AND status='RUNNING'",
-              (job_id, version))
+    c.execute(
+        f"SELECT 1 FROM {job_table(origin)} WHERE id=%s AND claim_version=%s AND status='RUNNING'", (job_id, version)
+    )
     return c.fetchone() is not None
 
 
@@ -141,12 +149,14 @@ def renew_lease(c, origin, job_id, version, lease_seconds):
     n = c.execute(
         f"UPDATE {job_table(origin)} SET locked_until=NOW() + INTERVAL %s SECOND "
         "WHERE id=%s AND claim_version=%s AND status='RUNNING'",
-        (int(lease_seconds), job_id, version))
+        (int(lease_seconds), job_id, version),
+    )
     return n == 1 or (n == 0 and fence_held(c, origin, job_id, version))
 
 
-def commit_success(c, origin, job_id, version, asset_id, prefix, dur_ms, width, height, renditions=(),
-                   episode_id=None, poster_key=None):
+def commit_success(
+    c, origin, job_id, version, asset_id, prefix, dur_ms, width, height, renditions=(), episode_id=None, poster_key=None
+):
     """成功事务的写入部分，调用方负责 begin/commit/rollback。
 
     先写带 claim_version 的任务 SUCCEEDED：影响 1 行才继续写资产 READY（Core 同时把 vod_output_prefix 切到本前缀）；这条 UPDATE 同时锁住任务行，
@@ -160,22 +170,31 @@ def commit_success(c, origin, job_id, version, asset_id, prefix, dur_ms, width, 
     extra = ", error_code=NULL, next_attempt_at=NULL" + _core_touch(origin) if origin == "core" else ""
     changed = c.execute(
         f"UPDATE {table} SET status='SUCCEEDED', locked_until=NULL, last_error=NULL{extra} "
-        "WHERE id=%s AND claim_version=%s AND status='RUNNING'", (job_id, version))
+        "WHERE id=%s AND claim_version=%s AND status='RUNNING'",
+        (job_id, version),
+    )
     if changed != 1:
         return False
     if updates_episode(origin):
         for name, rw, rh, kbps in renditions:
-            c.execute("INSERT INTO asset_rendition(asset_id, name, width, height, video_kbps, playlist_key) "
-                      "VALUES(%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE video_kbps=VALUES(video_kbps)",
-                      (asset_id, name, rw, rh, kbps, f"{prefix}{name}/index.m3u8"))
-        c.execute("UPDATE video_asset SET status='READY', hls_prefix=%s, duration_ms=%s, width=%s, height=%s "
-                  "WHERE id=%s", (prefix, dur_ms, width, height, asset_id))
+            c.execute(
+                "INSERT INTO asset_rendition(asset_id, name, width, height, video_kbps, playlist_key) "
+                "VALUES(%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE video_kbps=VALUES(video_kbps)",
+                (asset_id, name, rw, rh, kbps, f"{prefix}{name}/index.m3u8"),
+            )
+        c.execute(
+            "UPDATE video_asset SET status='READY', hls_prefix=%s, duration_ms=%s, width=%s, height=%s WHERE id=%s",
+            (prefix, dur_ms, width, height, asset_id),
+        )
         c.execute("UPDATE episode SET asset_id=%s, status='READY' WHERE id=%s", (asset_id, episode_id))
     else:
-        if poster_key is not None and not (poster_key.startswith(prefix) and "/" not in poster_key[len(prefix):]):
+        if poster_key is not None and not (poster_key.startswith(prefix) and "/" not in poster_key[len(prefix) :]):
             poster_key = None
-        c.execute("UPDATE vod_media_asset SET status='READY', hls_prefix=%s, duration_ms=%s, width=%s, height=%s, "
-                  "poster_key=%s WHERE id=%s", (prefix, dur_ms, width, height, poster_key, asset_id))
+        c.execute(
+            "UPDATE vod_media_asset SET status='READY', hls_prefix=%s, duration_ms=%s, width=%s, height=%s, "
+            "poster_key=%s WHERE id=%s",
+            (prefix, dur_ms, width, height, poster_key, asset_id),
+        )
         # 原子切换点就是这个事务：hls_prefix 与前缀状态一起提交，同资产别的前缀交给清理线程。
         # 自己的前缀已不是 WRITING（被判为垃圾、可能正在删）就放弃提交，调用方 rollback。
         if not output_prefix.activate(c, asset_id, prefix):
@@ -195,7 +214,8 @@ def record_failure(c, origin, job_id, version, final, error, error_code=None, de
         return c.execute(
             f"UPDATE {job_table(origin)} SET status=%s, locked_until=NULL, last_error=%s "
             "WHERE id=%s AND claim_version=%s AND status='RUNNING'",
-            (status, error, job_id, version))
+            (status, error, job_id, version),
+        )
     if final:
         nxt, args = "NULL", ()
     else:
@@ -204,7 +224,8 @@ def record_failure(c, origin, job_id, version, final, error, error_code=None, de
         f"UPDATE vod_transcode_job SET status=%s, locked_until=NULL, last_error=%s, error_code=%s, "
         f"next_attempt_at={nxt}, updated_at=CURRENT_TIMESTAMP "
         "WHERE id=%s AND claim_version=%s AND status='RUNNING'",
-        (status, error, error_code) + args + (job_id, version))
+        (status, error, error_code) + args + (job_id, version),
+    )
 
 
 def due_jobs(c, origin, pending_age_seconds):
@@ -212,13 +233,18 @@ def due_jobs(c, origin, pending_age_seconds):
     Core 另外兜底 RETRYING 且过了 next_attempt_at（延迟重试消息丢了）。CANCELLED 和终态不选。"""
     age = int(pending_age_seconds)
     if origin == "core":
-        c.execute("SELECT id, asset_id FROM vod_transcode_job WHERE "
-                  "(status='PENDING' AND updated_at < NOW() - INTERVAL %s SECOND) OR "
-                  "(status='RUNNING' AND locked_until < NOW()) OR "
-                  "(status='RETRYING' AND COALESCE(next_attempt_at, updated_at) < NOW() - INTERVAL %s SECOND)",
-                  (age, age))
+        c.execute(
+            "SELECT id, asset_id FROM vod_transcode_job WHERE "
+            "(status='PENDING' AND updated_at < NOW() - INTERVAL %s SECOND) OR "
+            "(status='RUNNING' AND locked_until < NOW()) OR "
+            "(status='RETRYING' AND COALESCE(next_attempt_at, updated_at) < NOW() - INTERVAL %s SECOND)",
+            (age, age),
+        )
     else:
-        c.execute("SELECT id, asset_id, trace_id FROM transcode_job WHERE "
-                  "(status='PENDING' AND updated_at < NOW() - INTERVAL %s SECOND) OR "
-                  "(status='RUNNING' AND locked_until < NOW())", (age,))
+        c.execute(
+            "SELECT id, asset_id, trace_id FROM transcode_job WHERE "
+            "(status='PENDING' AND updated_at < NOW() - INTERVAL %s SECOND) OR "
+            "(status='RUNNING' AND locked_until < NOW())",
+            (age,),
+        )
     return c.fetchall()

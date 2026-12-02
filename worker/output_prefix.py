@@ -8,8 +8,11 @@
 
 
 def insert_writing(c, asset_id, job_id, version, prefix):
-    c.execute("INSERT IGNORE INTO vod_output_prefix(asset_id, job_id, claim_version, prefix, status) "
-              "VALUES (%s,%s,%s,%s,'WRITING')", (asset_id, job_id, version, prefix))
+    c.execute(
+        "INSERT IGNORE INTO vod_output_prefix(asset_id, job_id, claim_version, prefix, status) "
+        "VALUES (%s,%s,%s,%s,'WRITING')",
+        (asset_id, job_id, version, prefix),
+    )
 
 
 def activate(c, asset_id, prefix):
@@ -19,15 +22,27 @@ def activate(c, asset_id, prefix):
     （Phase 5 重新转码时同一资产会有多个任务，这一点就会碰到）。WRITING → ACTIVE 一定有变化，
     PyMySQL 与 Connector/J 两种 affected rows 语义下匹配到都是 1。
     """
-    if c.execute("UPDATE vod_output_prefix SET status='ACTIVE', updated_at=CURRENT_TIMESTAMP "
-                 "WHERE prefix=%s AND status='WRITING'", (prefix,)) != 1:
+    if (
+        c.execute(
+            "UPDATE vod_output_prefix SET status='ACTIVE', updated_at=CURRENT_TIMESTAMP "
+            "WHERE prefix=%s AND status='WRITING'",
+            (prefix,),
+        )
+        != 1
+    ):
         return False
-    c.execute("UPDATE vod_output_prefix SET status='GARBAGE', updated_at=CURRENT_TIMESTAMP "
-              "WHERE asset_id=%s AND prefix<>%s AND status IN ('WRITING','ACTIVE')", (asset_id, prefix))
+    c.execute(
+        "UPDATE vod_output_prefix SET status='GARBAGE', updated_at=CURRENT_TIMESTAMP "
+        "WHERE asset_id=%s AND prefix<>%s AND status IN ('WRITING','ACTIVE')",
+        (asset_id, prefix),
+    )
     return True
 
 
 def discard(c, prefix):
     """自己没提交成功的前缀：WRITING → GARBAGE。ACTIVE 不动。"""
-    c.execute("UPDATE vod_output_prefix SET status='GARBAGE', updated_at=CURRENT_TIMESTAMP "
-              "WHERE prefix=%s AND status='WRITING'", (prefix,))
+    c.execute(
+        "UPDATE vod_output_prefix SET status='GARBAGE', updated_at=CURRENT_TIMESTAMP "
+        "WHERE prefix=%s AND status='WRITING'",
+        (prefix,),
+    )

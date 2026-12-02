@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """不需要 Docker。FastAPI 侧的 Phase 4 改动：回源密钥常量时间比较、启动密钥检查、vod-play 走 Core token、
 旧 /keys/{id} 不接受 Core token。需要 Python 3.10+ 和 api/requirements.txt 里的包（没有 fastapi/httpx 时跳过）。"""
-import os, sys, unittest
+
+import os
+import sys
+import unittest
 
 if sys.version_info < (3, 10):
     raise SystemExit("test_api_playback.py needs Python 3.10+")
@@ -11,6 +14,7 @@ import secret_guard  # noqa: E402
 
 try:
     from fastapi.testclient import TestClient
+
     import main  # 只建客户端，不连网络；TestClient 不用 with，不跑 startup
 except ImportError as e:  # pragma: no cover
     TestClient = main = None
@@ -31,8 +35,9 @@ class SecretGuardTest(unittest.TestCase):
 
     def test_dev_only_warns_and_falls_back(self):
         warned = []
-        self.assertEqual(secret_guard.check_secrets({"ORIGIN_SECRET": ""}, "dev", 32, warn=warned.append),
-                         ["ORIGIN_SECRET"])
+        self.assertEqual(
+            secret_guard.check_secrets({"ORIGIN_SECRET": ""}, "dev", 32, warn=warned.append), ["ORIGIN_SECRET"]
+        )
         self.assertEqual(len(warned), 1)
         self.assertEqual(secret_guard.dev_fallback("", "dev"), "dev")
         self.assertEqual(secret_guard.dev_fallback("", "prod"), "")
@@ -44,8 +49,10 @@ class SecretGuardTest(unittest.TestCase):
 class ApiTest(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(main.app)
-        self.saved = {k: getattr(main, k) for k in ("ORIGIN_SECRET", "VOD_ENV", "get_episode", "can_play",
-                                                     "s3_internal", "db", "r")}
+        self.saved = {
+            k: getattr(main, k)
+            for k in ("ORIGIN_SECRET", "VOD_ENV", "get_episode", "can_play", "s3_internal", "db", "r")
+        }
         self.saved_client = main.vod_client.playback_token
 
     def tearDown(self):
@@ -87,7 +94,7 @@ class ApiTest(unittest.TestCase):
         class Body:
             def iter_chunks(self, n):
                 for i in range(0, len(payload), n):
-                    yield payload[i:i + n]
+                    yield payload[i : i + n]
 
             def close(self):
                 pass
@@ -97,7 +104,9 @@ class ApiTest(unittest.TestCase):
                 return {"Body": Body(), "ContentType": "video/mp2t", "ContentLength": len(payload)}
 
         main.s3_internal = S3()
-        r = self.client.get("/internal/origin/v1/5/9-1/720p/seg_00001.ts", headers={"X-Origin-Secret": "origin-secret-value"})
+        r = self.client.get(
+            "/internal/origin/v1/5/9-1/720p/seg_00001.ts", headers={"X-Origin-Secret": "origin-secret-value"}
+        )
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.headers["content-length"], str(len(payload)))
         self.assertNotIn("transfer-encoding", r.headers)
@@ -123,8 +132,16 @@ class ApiTest(unittest.TestCase):
 
     # ---------- 路线 C：播放一律经视频云，观众来自 Demo 会话 ----------
     def _core_episode(self, paid):
-        main.get_episode = lambda eid: {"id": eid, "is_paid": int(paid), "price_coins": 30, "drama_id": 1, "ep_no": 1,
-                                        "asset_id": None, "core_asset_id": 42, "status": "READY"}
+        main.get_episode = lambda eid: {
+            "id": eid,
+            "is_paid": int(paid),
+            "price_coins": 30,
+            "drama_id": 1,
+            "ep_no": 1,
+            "asset_id": None,
+            "core_asset_id": 42,
+            "status": "READY",
+        }
 
     def _stub_side_effects(self):
         class Cur:
@@ -168,15 +185,22 @@ class ApiTest(unittest.TestCase):
 
         def token(asset_id, **kw):
             calls.append((asset_id, kw))
-            return 200, {"token": "vpt1.p.s", "master_url": "/hls/v1/sig/9/42/7-1/master.m3u8", "expires_at": 9,
-                         "encrypted": True, "native_master_url": "/api/v1/native-hls/42/master.m3u8?token=vpt1.p.s"}
+            return 200, {
+                "token": "vpt1.p.s",
+                "master_url": "/hls/v1/sig/9/42/7-1/master.m3u8",
+                "expires_at": 9,
+                "encrypted": True,
+                "native_master_url": "/api/v1/native-hls/42/master.m3u8?token=vpt1.p.s",
+            }
 
         main.vod_client.playback_token = token
         for path in ("/api/episodes/11/play", "/api/episodes/11/vod-play"):
             r = self.client.get(path)  # 免费集，匿名观众
             self.assertEqual(r.status_code, 200, r.text)
             body = r.json()
-            self.assertEqual((body["token"], body["encrypted"], body["asset_id"], body["via"]), ("vpt1.p.s", True, 42, "vod-api"))
+            self.assertEqual(
+                (body["token"], body["encrypted"], body["asset_id"], body["via"]), ("vpt1.p.s", True, 42, "vod-api")
+            )
             self.assertEqual(body["native_master_url"], "/api/v1/native-hls/42/master.m3u8?token=vpt1.p.s")
             for field in ("episode_id", "master_url", "expires_at", "next"):
                 self.assertIn(field, body)
@@ -189,15 +213,24 @@ class ApiTest(unittest.TestCase):
         main.vod_client.playback_token = lambda *a, **k: self.fail("must not call Core before unlock")
         main.can_play = lambda uid, ep: uid is not None and ep["is_paid"] and False
         self.assertEqual(self.client.get("/api/episodes/11/play").status_code, 401)
-        self.assertEqual(self.client.get("/api/episodes/11/play", params={"user_id": 7}).status_code, 401,
-                         "没有会话时 ?user_id= 不再算数")
+        self.assertEqual(
+            self.client.get("/api/episodes/11/play", params={"user_id": 7}).status_code,
+            401,
+            "没有会话时 ?user_id= 不再算数",
+        )
         self.assertEqual(self.client.get("/api/episodes/11/play", headers=self._session(7)).status_code, 402)
-        self.assertEqual(self.client.get("/api/episodes/11/play", params={"user_id": 8}, headers=self._session(7)).status_code,
-                         403, "会话与 user_id 不一致")
+        self.assertEqual(
+            self.client.get("/api/episodes/11/play", params={"user_id": 8}, headers=self._session(7)).status_code,
+            403,
+            "会话与 user_id 不一致",
+        )
         main.can_play = lambda uid, ep: uid == 7
         seen = []
         for core_status, expected in ((409, 409), (502, 502), (404, 502), (500, 502)):
-            main.vod_client.playback_token = lambda *a, s=core_status, **k: (seen.append(k.get("viewer_id")), (s, {"detail": "x"}))[1]
+            main.vod_client.playback_token = lambda *a, s=core_status, **k: (
+                seen.append(k.get("viewer_id")),
+                (s, {"detail": "x"}),
+            )[1]
             r = self.client.get("/api/episodes/11/play", headers=self._session(7))
             self.assertEqual(r.status_code, expected, core_status)
         self.assertEqual(seen[0], "u7")
@@ -206,7 +239,10 @@ class ApiTest(unittest.TestCase):
         self._core_episode(paid=True)
         self._stub_side_effects()
         main.can_play = lambda uid, ep: uid == 7
-        main.vod_client.playback_token = lambda *a, **k: (200, {"token": "vpt1.a.b", "master_url": "/m", "expires_at": 1})
+        main.vod_client.playback_token = lambda *a, **k: (
+            200,
+            {"token": "vpt1.a.b", "master_url": "/m", "expires_at": 1},
+        )
         saved = main.DEMO_ALLOW_USER_ID_PARAM
         try:
             main.DEMO_ALLOW_USER_ID_PARAM = True
@@ -216,21 +252,31 @@ class ApiTest(unittest.TestCase):
 
     def test_unlock_requires_own_session(self):
         self.assertEqual(self.client.post("/api/users/7/unlock", json={"episode_id": 1}).status_code, 401)
-        self.assertEqual(self.client.post("/api/users/7/unlock", json={"episode_id": 1}, headers=self._session(8)).status_code, 403)
+        self.assertEqual(
+            self.client.post("/api/users/7/unlock", json={"episode_id": 1}, headers=self._session(8)).status_code, 403
+        )
         forged = {"Authorization": "Bearer " + accounts.issue_session(7, b"other-secret", 600)[0]}
-        self.assertEqual(self.client.post("/api/users/7/unlock", json={"episode_id": 1}, headers=forged).status_code, 401)
+        self.assertEqual(
+            self.client.post("/api/users/7/unlock", json={"episode_id": 1}, headers=forged).status_code, 401
+        )
         self.assertEqual(self.client.get("/api/me").status_code, 401)
 
     def test_register_validates_input_before_touching_the_database(self):
         main.db = lambda: self.fail("must not reach the database")
-        for body in ({"username": "ab", "password": "long-enough"}, {"username": "bad name", "password": "long-enough"},
-                     {"username": "alice", "password": "short"}):
+        for body in (
+            {"username": "ab", "password": "long-enough"},
+            {"username": "bad name", "password": "long-enough"},
+            {"username": "alice", "password": "short"},
+        ):
             self.assertEqual(self.client.post("/api/auth/register", json=body).status_code, 400, body)
 
 
 class AccountsTest(unittest.TestCase):
     def test_password_hash_round_trip_and_salt(self):
-        h1, h2 = accounts.hash_password("correct horse", iterations=1000), accounts.hash_password("correct horse", iterations=1000)
+        h1, h2 = (
+            accounts.hash_password("correct horse", iterations=1000),
+            accounts.hash_password("correct horse", iterations=1000),
+        )
         self.assertNotEqual(h1, h2, "每次随机盐")
         self.assertTrue(accounts.verify_password("correct horse", h1))
         self.assertFalse(accounts.verify_password("correct horsE", h1))
