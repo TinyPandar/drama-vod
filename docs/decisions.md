@@ -151,3 +151,34 @@
 - 问题清单出来后，哪些规则立刻让 CI 失败，哪些先记 baseline。
 
 以上由实现者出方案，Frank 拍板后再开对应门禁或提交格式化改动。插件版本和具体接法由实现者设计，不在本条里写死。
+
+## 2026-12-02 Frank 拍板静态质量检测的四个未定项（`plan/quality-ci`）
+
+**决定**
+
+- 实现者按上一条的要求先在当前代码上跑出问题清单、每项给出至少两套方案（README「静态质量检测」实现说明），Frank 当天拍板，四项都选推荐方案「甲」：
+  - ESLint 预设：与 create-vue 官方脚手架一致，`eslint-plugin-vue` 的 `flat/essential` + typescript-eslint 的 `recommended`（不读类型信息）。现有命中 4 条：2 条手修（`session.ts` 三元当语句、`UsageView.vue` 未用的 import），Icon、Notice 两个单词组件名在配置里豁免。`npm run lint` 用 `--max-warnings 0`。
+  - Spotless 排版风格：palantir-java-format（4 空格、120 列），主代码和测试都管。
+  - 第一轮格式化的分提交：配置 → 每种格式化各一个纯机械提交（`spotless:apply`、`ruff format`、`ruff check --fix`）→ 手工小修 → `.git-blame-ignore-revs` 登记三个机械提交 → 开门禁。
+  - 门禁：噪音规则关掉，小存量当轮清零，其余存量按位置精确记 baseline，新增一律让 CI 失败。具体是：SpotBugs 只查主代码、Medium 及以上，全局关掉 EI_EXPOSE_REP / EI_EXPOSE_REP2 / CT_CONSTRUCTOR_THROW，其余 12 条按「类 + 方法 + 规则」写进 `vod-api/spotbugs-exclude.xml`；Spotless `spotless:check`；Ruff `ruff format --check` + `ruff check`（`E4,E7,E9,F,B,I`），B023 / E741 / E731 存量用 `ruff.toml` 的 `per-file-ignores` 记 baseline，Ruff 0.17 默认规则集只在 CI 里打印统计；ESLint 如上；JaCoCo 只出报告。
+- 同时拍板：`ruff format` 行宽 120；Ruff 剩下的 F841 1 条和 B904 5 条手修，不记 baseline。
+- 三个 CI job 原有步骤不动，静态检查追加在各 job 末尾，本地命令与 CI 相同，写在 README。
+
+**原因**
+
+- 问题清单显示现有代码没有需要马上改的真 bug：SpotBugs 99 条里 87 条是 Spring 构造注入一类的噪音，其余 12 条逐条看过；ESLint 官方预设只有 4 条；Ruff 的 `E4,E7,E9,F,B,I` 在格式化和安全自动修之后只剩 17 条。所以可以当轮把门禁开起来，而不必把大量存量当债挂着。
+- palantir 是几种真正的自动排版器里对现有代码改动最小的（100 个文件 +4224 / −2128，GOOGLE 风格是 +13479 / −10427），缩进与现有一致，120 列能容下现有 96% 的行。
+- 格式化单独成提交、登记进 `.git-blame-ignore-revs`，审查时只需确认「只有排版」，`git blame` 也不会被格式化提交淹没。
+
+**排除**
+
+- ESLint 不用 `flat/recommended`（会多出 1101 条模板排版警告），这一轮也不上类型感知规则。
+- Spotless 不用 google-java-format（GOOGLE / AOSP），也不只做「卫生」不排版。
+- 不按目录拆格式化提交，也不把配置、格式化和开门禁合成一个提交。
+- 不把全部存量一次性记 baseline（`--add-noqa`、`--suppress-all`），也不先只报告不卡。
+- 上一条里的排除项照旧：不上 Sonar，不按覆盖率百分比卡构建，不用 CVE 扫描卡构建，不修 `browser_check.py`、不改 Compose live。
+
+**未定**
+
+- Ruff 0.17 默认规则集里只报告的那部分（BLE001、SIM115、PLW1510 等，以及 Linux 上才看得到的 EXE002）以后是否逐步纳入门禁，留给后续单独决定。
+- `loadtest/` 不在本轮 Ruff 范围内，是否纳入另议。
