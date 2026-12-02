@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 DEFAULT = os.path.join("vod-api", "target", "site", "jacoco", "jacoco.xml")
 TOTAL_KINDS = ("INSTRUCTION", "BRANCH", "LINE", "METHOD", "CLASS")
+QUALITY_GATE_PROBE = {'a':1}  # 反向验证门禁用，随后撤销：ruff format --check 应失败
 
 
 def counters(element):

@@ -1,4 +1,6 @@
 import { reactive } from "vue";
+// 反向验证门禁用，随后撤销：npm run lint 应报 no-unused-vars
+import type { Ref } from "vue";
 
 /**
  * 控制台会话，只放在本标签页的 sessionStorage：

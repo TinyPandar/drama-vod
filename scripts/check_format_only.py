@@ -15,6 +15,7 @@ import argparse
 import ast
 import inspect
 import re
+import shutil  # 反向验证门禁用，随后撤销：ruff check 应报 F401
 import subprocess
 import sys
 
