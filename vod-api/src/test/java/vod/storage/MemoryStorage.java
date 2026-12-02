@@ -1,8 +1,5 @@
 package vod.storage;
 
-import org.springframework.context.annotation.Profile;
-import org.springframework.stereotype.Component;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +8,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Component;
 
 /**
  * 测试用内存存储。Phase 6 起也模拟 S3 Multipart：分片只记大小和 etag，不存字节；
@@ -82,7 +81,8 @@ public class MemoryStorage implements ObjectStorage {
     public String uploadPart(String uploadId, int partNumber, long size) {
         Upload u = uploads.get(uploadId);
         if (u == null) throw new NoSuchUploadException("no such upload");
-        String etag = "p" + partNumber + "-" + size + "-" + UUID.randomUUID().toString().substring(0, 8);
+        String etag = "p" + partNumber + "-" + size + "-"
+                + UUID.randomUUID().toString().substring(0, 8);
         synchronized (u) {
             u.parts.put(partNumber, new MultipartPart(partNumber, etag, size));
         }
@@ -125,8 +125,13 @@ public class MemoryStorage implements ObjectStorage {
                 }
                 total += stored.size();
             }
-            objects.put(bucket + "/" + key,
-                    new ObjectHead(total, "mpu-" + parts.size(), u.contentType == null ? "binary/octet-stream" : u.contentType, null));
+            objects.put(
+                    bucket + "/" + key,
+                    new ObjectHead(
+                            total,
+                            "mpu-" + parts.size(),
+                            u.contentType == null ? "binary/octet-stream" : u.contentType,
+                            null));
             uploads.remove(uploadId);
         }
     }
@@ -157,7 +162,8 @@ public class MemoryStorage implements ObjectStorage {
 
     private Upload existing(String bucket, String key, String uploadId) {
         Upload u = uploads.get(uploadId);
-        if (u == null || !u.bucket.equals(bucket) || !u.key.equals(key)) throw new NoSuchUploadException("no such upload");
+        if (u == null || !u.bucket.equals(bucket) || !u.key.equals(key))
+            throw new NoSuchUploadException("no such upload");
         return u;
     }
 

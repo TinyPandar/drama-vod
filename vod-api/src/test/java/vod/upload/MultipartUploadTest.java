@@ -1,8 +1,22 @@
 package vod.upload;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,21 +30,6 @@ import vod.auth.ApiKeys;
 import vod.job.RecordingPublisher;
 import vod.storage.MemoryStorage;
 
-import java.sql.Timestamp;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Set;
-import java.util.TreeSet;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-
 /** Phase 6：multipart 上传会话（MemoryStorage 模拟 S3 Multipart）。单次 PUT 的原有用例在 UploadLifecycleTest。 */
 @SpringBootTest(properties = "vod.upload.max-object-bytes=104857600")
 @AutoConfigureMockMvc
@@ -38,19 +37,40 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class MultipartUploadTest {
     private static final long MIB = 1024 * 1024;
 
-    @Autowired MockMvc mvc;
-    @Autowired JdbcTemplate jdbc;
-    @Autowired MemoryStorage storage;
-    @Autowired RecordingPublisher publisher;
-    @Autowired UploadCleanup cleanup;
-    @Autowired MeterRegistry registry;
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    MemoryStorage storage;
+
+    @Autowired
+    RecordingPublisher publisher;
+
+    @Autowired
+    UploadCleanup cleanup;
+
+    @Autowired
+    MeterRegistry registry;
+
     private final ObjectMapper json = new ObjectMapper();
 
     @BeforeEach
     void seed() {
-        for (String table : List.of("vod_webhook_event", "vod_webhook_delivery", "vod_webhook_endpoint", "vod_usage_daily",
-                "vod_outbox", "vod_transcode_job", "vod_upload_session", "vod_media_asset", "vod_storage_object",
-                "vod_api_credential", "vod_tenant")) {
+        for (String table : List.of(
+                "vod_webhook_event",
+                "vod_webhook_delivery",
+                "vod_webhook_endpoint",
+                "vod_usage_daily",
+                "vod_outbox",
+                "vod_transcode_job",
+                "vod_upload_session",
+                "vod_media_asset",
+                "vod_storage_object",
+                "vod_api_credential",
+                "vod_tenant")) {
             jdbc.update("DELETE FROM " + table);
         }
         jdbc.update("INSERT INTO vod_tenant(id, name) VALUES (1, 'A'), (2, 'B')");
@@ -69,9 +89,16 @@ class MultipartUploadTest {
             JsonNode opened = open("key-a", null, body, status().isOk());
             Set<String> fields = new TreeSet<>();
             opened.fieldNames().forEachRemaining(fields::add);
-            assertEquals(new TreeSet<>(List.of("session_id", "asset_id", "put_url", "expires_in", "expires_at")), fields, body);
-            assertEquals("put", jdbc.queryForObject("SELECT upload_mode FROM vod_upload_session WHERE id = ?",
-                    String.class, opened.get("session_id").asLong()));
+            assertEquals(
+                    new TreeSet<>(List.of("session_id", "asset_id", "put_url", "expires_in", "expires_at")),
+                    fields,
+                    body);
+            assertEquals(
+                    "put",
+                    jdbc.queryForObject(
+                            "SELECT upload_mode FROM vod_upload_session WHERE id = ?",
+                            String.class,
+                            opened.get("session_id").asLong()));
         }
         open("key-a", null, "{\"mode\":\"chunked\"}", status().isBadRequest());
     }
@@ -79,7 +106,10 @@ class MultipartUploadTest {
     @Test
     void configExposesPartSizeAndThreshold() throws Exception {
         JsonNode cfg = json.readTree(mvc.perform(get("/api/v1/uploads/config").header("X-Api-Key", "key-a"))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString());
         assertEquals(5 * MIB, cfg.get("part_size_bytes").asLong());
         assertEquals(5 * MIB, cfg.get("multipart_threshold_bytes").asLong());
         assertEquals(10000, cfg.get("max_parts").asInt());
@@ -94,7 +124,8 @@ class MultipartUploadTest {
         assertEquals("multipart", opened.get("mode").asText());
         assertEquals(5 * MIB, opened.get("part_size_bytes").asLong());
         assertTrue(opened.get("expires_in").asInt() > 900, "multipart TTL 单独配置");
-        var row = jdbc.queryForMap("SELECT upload_mode, multipart_upload_id, object_key FROM vod_upload_session WHERE id = ?",
+        var row = jdbc.queryForMap(
+                "SELECT upload_mode, multipart_upload_id, object_key FROM vod_upload_session WHERE id = ?",
                 opened.get("session_id").asLong());
         assertEquals("multipart", row.get("upload_mode"));
         assertTrue(storage.uploadOpen((String) row.get("multipart_upload_id")));
@@ -117,7 +148,11 @@ class MultipartUploadTest {
 
     @Test
     void declaredContentTypeMustBeAllowed() throws Exception {
-        open("key-a", null, "{\"mode\":\"multipart\",\"content_type\":\"text/html\"}", status().isUnsupportedMediaType());
+        open(
+                "key-a",
+                null,
+                "{\"mode\":\"multipart\",\"content_type\":\"text/html\"}",
+                status().isUnsupportedMediaType());
         assertEquals(0, storage.openUploads());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM vod_media_asset", Integer.class));
     }
@@ -152,8 +187,12 @@ class MultipartUploadTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_outbox", Integer.class));
         assertEquals("COMPLETED", sessionStatus(sessionId));
         long size = 10 * MIB + 1234;
-        assertEquals(size, jdbc.queryForObject("SELECT source_size FROM vod_media_asset WHERE id = ?", Long.class,
-                opened.get("asset_id").asLong()));
+        assertEquals(
+                size,
+                jdbc.queryForObject(
+                        "SELECT source_size FROM vod_media_asset WHERE id = ?",
+                        Long.class,
+                        opened.get("asset_id").asLong()));
         // multipart 的 ETag 不是整文件 MD5、也没有 SHA-256：不因缺 checksum 拒绝。
         assertNull(jdbc.queryForObject("SELECT checksum FROM vod_storage_object", String.class));
         assertFalse(storage.uploadOpen(uploadId));
@@ -176,12 +215,18 @@ class MultipartUploadTest {
         String e1 = storage.uploadPart(uploadId, 1, 5 * MIB);
         String e2 = storage.uploadPart(uploadId, 2, 100);
 
-        complete("key-a", sessionId, "{}", status().isBadRequest());                         // 没给 parts
-        complete("key-a", sessionId, "{\"parts\":[{\"part_number\":1}]}", status().isBadRequest());  // 没给 etag
-        complete("key-a", sessionId, "{\"parts\":[{\"part_number\":1,\"etag\":\"bogus\"},{\"part_number\":2,\"etag\":\"" + e2 + "\"}]}",
+        complete("key-a", sessionId, "{}", status().isBadRequest()); // 没给 parts
+        complete("key-a", sessionId, "{\"parts\":[{\"part_number\":1}]}", status().isBadRequest()); // 没给 etag
+        complete(
+                "key-a",
+                sessionId,
+                "{\"parts\":[{\"part_number\":1,\"etag\":\"bogus\"},{\"part_number\":2,\"etag\":\"" + e2 + "\"}]}",
                 status().isBadRequest());
         complete("key-a", sessionId, partsBody(e1, e2, "missing-3"), status().isBadRequest());
-        complete("key-a", sessionId, "{\"parts\":[{\"part_number\":2,\"etag\":\"" + e2 + "\"},{\"part_number\":1,\"etag\":\"" + e1 + "\"}]}",
+        complete(
+                "key-a",
+                sessionId,
+                "{\"parts\":[{\"part_number\":2,\"etag\":\"" + e2 + "\"},{\"part_number\":1,\"etag\":\"" + e1 + "\"}]}",
                 status().isBadRequest());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_job", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM vod_outbox", Integer.class));
@@ -189,7 +234,11 @@ class MultipartUploadTest {
         assertTrue(storage.uploadOpen(uploadId), "组合失败不动存储侧上传");
 
         // 改正后重试成功（etag 带引号也行）
-        complete("key-a", sessionId, "{\"parts\":[{\"part_number\":1,\"etag\":\"\\\"" + e1 + "\\\"\"},{\"part_number\":2,\"etag\":\"" + e2 + "\"}]}",
+        complete(
+                "key-a",
+                sessionId,
+                "{\"parts\":[{\"part_number\":1,\"etag\":\"\\\"" + e1 + "\\\"\"},{\"part_number\":2,\"etag\":\"" + e2
+                        + "\"}]}",
                 status().isOk());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_job", Integer.class));
         assertTrue(counter("complete_rejected") >= 3);
@@ -250,11 +299,18 @@ class MultipartUploadTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_job", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_outbox", Integer.class));
         assertEquals("COMPLETED", sessionStatus(sessionId));
-        assertEquals(4096L, jdbc.queryForObject("SELECT source_size FROM vod_media_asset WHERE id = ?", Long.class,
-                opened.get("asset_id").asLong()));
+        assertEquals(
+                4096L,
+                jdbc.queryForObject(
+                        "SELECT source_size FROM vod_media_asset WHERE id = ?",
+                        Long.class,
+                        opened.get("asset_id").asLong()));
         // 重复 complete 仍返回同一任务
-        assertEquals(done.get("job_id").asLong(),
-                complete("key-a", sessionId, partsBody(e1), status().isOk()).get("job_id").asLong());
+        assertEquals(
+                done.get("job_id").asLong(),
+                complete("key-a", sessionId, partsBody(e1), status().isOk())
+                        .get("job_id")
+                        .asLong());
     }
 
     @Test
@@ -291,7 +347,8 @@ class MultipartUploadTest {
 
     @Test
     void putSessionRejectsPartEndpointsWith409() throws Exception {
-        long sessionId = open("key-a", null, "{}", status().isOk()).get("session_id").asLong();
+        long sessionId =
+                open("key-a", null, "{}", status().isOk()).get("session_id").asLong();
         parts("key-a", sessionId, "[1]", status().isConflict());
         listParts("key-a", sessionId, status().isConflict());
         // put 会话 complete 仍按原逻辑（对象不存在 409），body 里的 parts 被忽略。
@@ -324,9 +381,13 @@ class MultipartUploadTest {
     @Test
     void partUrlTtlDoesNotOutliveSession() throws Exception {
         long sessionId = openMultipart("key-a", null).get("session_id").asLong();
-        jdbc.update("UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
-                Timestamp.from(Instant.now().plusSeconds(30)), sessionId);
-        int ttl = parts("key-a", sessionId, "[1]", status().isOk()).get("expires_in").asInt();
+        jdbc.update(
+                "UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now().plusSeconds(30)),
+                sessionId);
+        int ttl = parts("key-a", sessionId, "[1]", status().isOk())
+                .get("expires_in")
+                .asInt();
         assertTrue(ttl <= 30 && ttl > 0, "ttl=" + ttl);
     }
 
@@ -360,11 +421,19 @@ class MultipartUploadTest {
         assertFalse(storage.uploadOpen(uploadId));
         assertEquals("ABORTED", sessionStatus(sessionId));
         // 路线 B：取消上传后资产改为 DELETED（原因 UPLOAD_ABORTED），不再一直停在 UPLOADING。
-        assertEquals("DELETED", jdbc.queryForObject("SELECT status FROM vod_media_asset WHERE id = ?", String.class,
-                opened.get("asset_id").asLong()));
-        assertEquals("UPLOAD_ABORTED", jdbc.queryForObject("SELECT deleted_reason FROM vod_media_asset WHERE id = ?", String.class,
-                opened.get("asset_id").asLong()));
-        abort("key-a", sessionId, status().isOk());  // 重复取消幂等
+        assertEquals(
+                "DELETED",
+                jdbc.queryForObject(
+                        "SELECT status FROM vod_media_asset WHERE id = ?",
+                        String.class,
+                        opened.get("asset_id").asLong()));
+        assertEquals(
+                "UPLOAD_ABORTED",
+                jdbc.queryForObject(
+                        "SELECT deleted_reason FROM vod_media_asset WHERE id = ?",
+                        String.class,
+                        opened.get("asset_id").asLong()));
+        abort("key-a", sessionId, status().isOk()); // 重复取消幂等
         complete("key-a", sessionId, partsBody(e1), status().isConflict());
         parts("key-a", sessionId, "[2]", status().isConflict());
         // 重放 key：会话已非 OPEN，只回信息
@@ -375,7 +444,8 @@ class MultipartUploadTest {
 
     @Test
     void abortPutSessionAndStorageFailureKeepsOpen() throws Exception {
-        long putSession = open("key-a", null, "{}", status().isOk()).get("session_id").asLong();
+        long putSession =
+                open("key-a", null, "{}", status().isOk()).get("session_id").asLong();
         abort("key-a", putSession, status().isOk());
         assertEquals("ABORTED", sessionStatus(putSession));
 
@@ -394,7 +464,8 @@ class MultipartUploadTest {
     void cleanupAbortsOnlyExpiredOpenMultipartSessions() throws Exception {
         long expired = openMultipart("key-a", null).get("session_id").asLong();
         long fresh = openMultipart("key-a", null).get("session_id").asLong();
-        long expiredPut = open("key-a", null, "{}", status().isOk()).get("session_id").asLong();
+        long expiredPut =
+                open("key-a", null, "{}", status().isOk()).get("session_id").asLong();
         String expiredUpload = uploadId(expired);
         String freshUpload = uploadId(fresh);
         storage.uploadPart(expiredUpload, 1, 100);
@@ -404,7 +475,8 @@ class MultipartUploadTest {
         String doneUpload = uploadId(done);
         String e = storage.uploadPart(doneUpload, 1, 100);
         complete("key-a", done, partsBody(e), status().isOk());
-        String doneKey = jdbc.queryForObject("SELECT object_key FROM vod_upload_session WHERE id = ?", String.class, done);
+        String doneKey =
+                jdbc.queryForObject("SELECT object_key FROM vod_upload_session WHERE id = ?", String.class, done);
 
         expire(expired);
         expire(expiredPut);
@@ -416,8 +488,10 @@ class MultipartUploadTest {
         assertEquals("OPEN", sessionStatus(expired));
         storage.failAbort = false;
         assertEquals(0, cleanup.runOnce(), "领取未到期，别的轮次跳过");
-        jdbc.update("UPDATE vod_upload_session SET cleanup_until = ? WHERE id = ?",
-                Timestamp.from(Instant.now().minusSeconds(1)), expired);
+        jdbc.update(
+                "UPDATE vod_upload_session SET cleanup_until = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(1)),
+                expired);
         assertEquals(1, cleanup.runOnce());
 
         assertEquals("ABORTED", sessionStatus(expired));
@@ -437,8 +511,10 @@ class MultipartUploadTest {
         long expired = openMultipart("key-a", null).get("session_id").asLong();
         expire(expired);
         // 另一实例已领取（cleanup_until 未到期）：本实例不处理
-        jdbc.update("UPDATE vod_upload_session SET cleanup_until = ? WHERE id = ?",
-                Timestamp.from(Instant.now().plusSeconds(60)), expired);
+        jdbc.update(
+                "UPDATE vod_upload_session SET cleanup_until = ? WHERE id = ?",
+                Timestamp.from(Instant.now().plusSeconds(60)),
+                expired);
         assertEquals(0, cleanup.runOnce());
         assertEquals("OPEN", sessionStatus(expired));
         assertTrue(storage.uploadOpen(uploadId(expired)));
@@ -452,7 +528,10 @@ class MultipartUploadTest {
     }
 
     private void expire(long sessionId) {
-        jdbc.update("UPDATE vod_upload_session SET expires_at = ? WHERE id = ?", Timestamp.from(Instant.now().minusSeconds(5)), sessionId);
+        jdbc.update(
+                "UPDATE vod_upload_session SET expires_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(5)),
+                sessionId);
     }
 
     private String sessionStatus(long sessionId) {
@@ -460,21 +539,29 @@ class MultipartUploadTest {
     }
 
     private String uploadId(long sessionId) {
-        return jdbc.queryForObject("SELECT multipart_upload_id FROM vod_upload_session WHERE id = ?", String.class, sessionId);
+        return jdbc.queryForObject(
+                "SELECT multipart_upload_id FROM vod_upload_session WHERE id = ?", String.class, sessionId);
     }
 
     private static String partsBody(String... etags) {
         var sb = new StringBuilder("{\"parts\":[");
         for (int i = 0; i < etags.length; i++) {
             if (i > 0) sb.append(',');
-            sb.append("{\"part_number\":").append(i + 1).append(",\"etag\":\"").append(etags[i]).append("\"}");
+            sb.append("{\"part_number\":")
+                    .append(i + 1)
+                    .append(",\"etag\":\"")
+                    .append(etags[i])
+                    .append("\"}");
         }
         return sb.append("]}").toString();
     }
 
     private void credential(long tenantId, String raw, String scopes) {
-        jdbc.update("INSERT INTO vod_api_credential(tenant_id, key_hash, scopes) VALUES (?,?,?)",
-                tenantId, ApiKeys.sha256(raw), scopes);
+        jdbc.update(
+                "INSERT INTO vod_api_credential(tenant_id, key_hash, scopes) VALUES (?,?,?)",
+                tenantId,
+                ApiKeys.sha256(raw),
+                scopes);
     }
 
     private JsonNode openMultipart(String key, String idem) throws Exception {
@@ -482,31 +569,51 @@ class MultipartUploadTest {
     }
 
     private JsonNode open(String key, String idem, String body, ResultMatcher expected) throws Exception {
-        var req = post("/api/v1/uploads").header("X-Api-Key", key).contentType("application/json").content(body);
+        var req = post("/api/v1/uploads")
+                .header("X-Api-Key", key)
+                .contentType("application/json")
+                .content(body);
         if (idem != null) req.header("Idempotency-Key", idem);
-        return read(mvc.perform(req).andExpect(expected).andReturn().getResponse().getContentAsString());
+        return read(
+                mvc.perform(req).andExpect(expected).andReturn().getResponse().getContentAsString());
     }
 
     private JsonNode parts(String key, long sessionId, String numbers, ResultMatcher expected) throws Exception {
-        return read(mvc.perform(post("/api/v1/uploads/" + sessionId + "/parts").header("X-Api-Key", key)
-                        .contentType("application/json").content("{\"part_numbers\":" + numbers + "}"))
-                .andExpect(expected).andReturn().getResponse().getContentAsString());
+        return read(mvc.perform(post("/api/v1/uploads/" + sessionId + "/parts")
+                        .header("X-Api-Key", key)
+                        .contentType("application/json")
+                        .content("{\"part_numbers\":" + numbers + "}"))
+                .andExpect(expected)
+                .andReturn()
+                .getResponse()
+                .getContentAsString());
     }
 
     private JsonNode listParts(String key, long sessionId, ResultMatcher expected) throws Exception {
         return read(mvc.perform(get("/api/v1/uploads/" + sessionId + "/parts").header("X-Api-Key", key))
-                .andExpect(expected).andReturn().getResponse().getContentAsString());
+                .andExpect(expected)
+                .andReturn()
+                .getResponse()
+                .getContentAsString());
     }
 
     private JsonNode complete(String key, long sessionId, String body, ResultMatcher expected) throws Exception {
-        return read(mvc.perform(post("/api/v1/uploads/" + sessionId + "/complete").header("X-Api-Key", key)
-                        .contentType("application/json").content(body))
-                .andExpect(expected).andReturn().getResponse().getContentAsString());
+        return read(mvc.perform(post("/api/v1/uploads/" + sessionId + "/complete")
+                        .header("X-Api-Key", key)
+                        .contentType("application/json")
+                        .content(body))
+                .andExpect(expected)
+                .andReturn()
+                .getResponse()
+                .getContentAsString());
     }
 
     private JsonNode abort(String key, long sessionId, ResultMatcher expected) throws Exception {
         return read(mvc.perform(post("/api/v1/uploads/" + sessionId + "/abort").header("X-Api-Key", key))
-                .andExpect(expected).andReturn().getResponse().getContentAsString());
+                .andExpect(expected)
+                .andReturn()
+                .getResponse()
+                .getContentAsString());
     }
 
     private JsonNode read(String body) throws Exception {

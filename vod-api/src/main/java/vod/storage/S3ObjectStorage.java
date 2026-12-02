@@ -1,5 +1,11 @@
 package vod.storage;
 
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
@@ -23,13 +29,6 @@ import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.model.UploadPartPresignRequest;
-
-import java.net.URI;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 
 /** 预签名用浏览器能访问的地址，核对文件用内网地址。大文件不经过本服务。 */
 public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
@@ -56,8 +55,11 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
     @Override
     public Optional<ObjectHead> head(String bucket, String key) {
         try {
-            var r = internal.headObject(HeadObjectRequest.builder().bucket(bucket).key(key)
-                    .checksumMode(ChecksumMode.ENABLED).build());
+            var r = internal.headObject(HeadObjectRequest.builder()
+                    .bucket(bucket)
+                    .key(key)
+                    .checksumMode(ChecksumMode.ENABLED)
+                    .build());
             String checksum = r.checksumSHA256() == null ? null : "sha256:" + r.checksumSHA256();
             long size = r.contentLength() == null ? 0 : r.contentLength();
             return Optional.of(new ObjectHead(size, unquote(r.eTag()), r.contentType(), checksum));
@@ -77,7 +79,8 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
     public String presignPut(String bucket, String key, int expiresSeconds) {
         var signed = presigner.presignPutObject(PutObjectPresignRequest.builder()
                 .signatureDuration(Duration.ofSeconds(expiresSeconds))
-                .putObjectRequest(PutObjectRequest.builder().bucket(bucket).key(key).build())
+                .putObjectRequest(
+                        PutObjectRequest.builder().bucket(bucket).key(key).build())
                 .build());
         return signed.url().toString();
     }
@@ -99,8 +102,12 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
     public String presignUploadPart(String bucket, String key, String uploadId, int partNumber, int expiresSeconds) {
         var signed = presigner.presignUploadPart(UploadPartPresignRequest.builder()
                 .signatureDuration(Duration.ofSeconds(expiresSeconds))
-                .uploadPartRequest(UploadPartRequest.builder().bucket(bucket).key(key)
-                        .uploadId(uploadId).partNumber(partNumber).build())
+                .uploadPartRequest(UploadPartRequest.builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .uploadId(uploadId)
+                        .partNumber(partNumber)
+                        .build())
                 .build());
         return signed.url().toString();
     }
@@ -111,7 +118,11 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
         Integer marker = null;
         try {
             while (true) {
-                var req = ListPartsRequest.builder().bucket(bucket).key(key).uploadId(uploadId).maxParts(1000);
+                var req = ListPartsRequest.builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .uploadId(uploadId)
+                        .maxParts(1000);
                 if (marker != null) req.partNumberMarker(marker);
                 var page = internal.listParts(req.build());
                 for (var p : page.parts()) {
@@ -133,18 +144,25 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
     @Override
     public void completeMultipart(String bucket, String key, String uploadId, List<MultipartPart> parts) {
         var completed = parts.stream()
-                .map(p -> CompletedPart.builder().partNumber(p.partNumber()).eTag("\"" + unquote(p.etag()) + "\"").build())
+                .map(p -> CompletedPart.builder()
+                        .partNumber(p.partNumber())
+                        .eTag("\"" + unquote(p.etag()) + "\"")
+                        .build())
                 .toList();
         try {
             internal.completeMultipartUpload(CompleteMultipartUploadRequest.builder()
-                    .bucket(bucket).key(key).uploadId(uploadId)
-                    .multipartUpload(CompletedMultipartUpload.builder().parts(completed).build())
+                    .bucket(bucket)
+                    .key(key)
+                    .uploadId(uploadId)
+                    .multipartUpload(
+                            CompletedMultipartUpload.builder().parts(completed).build())
                     .build());
         } catch (NoSuchUploadException e) {
             throw new ObjectStorage.NoSuchUploadException("multipart upload not found");
         } catch (S3Exception e) {
             if (isNoSuchUpload(e)) throw new ObjectStorage.NoSuchUploadException("multipart upload not found");
-            String code = e.awsErrorDetails() == null ? null : e.awsErrorDetails().errorCode();
+            String code =
+                    e.awsErrorDetails() == null ? null : e.awsErrorDetails().errorCode();
             if (code != null && REJECT_CODES.contains(code)) {
                 throw new MultipartRejectedException(code, "storage rejected multipart completion: " + code);
             }
@@ -156,7 +174,10 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
     public void abortMultipart(String bucket, String key, String uploadId) {
         try {
             internal.abortMultipartUpload(AbortMultipartUploadRequest.builder()
-                    .bucket(bucket).key(key).uploadId(uploadId).build());
+                    .bucket(bucket)
+                    .key(key)
+                    .uploadId(uploadId)
+                    .build());
         } catch (NoSuchUploadException e) {
             // 已完成或已取消：幂等
         } catch (S3Exception e) {
@@ -167,8 +188,10 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
     @Override
     public Optional<String> getText(String bucket, String key, int maxBytes) {
         try {
-            var bytes = internal.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build());
-            if (bytes.asByteArrayUnsafe().length > maxBytes) throw new IllegalStateException("object too large: " + key);
+            var bytes = internal.getObjectAsBytes(
+                    GetObjectRequest.builder().bucket(bucket).key(key).build());
+            if (bytes.asByteArrayUnsafe().length > maxBytes)
+                throw new IllegalStateException("object too large: " + key);
             return Optional.of(bytes.asUtf8String());
         } catch (NoSuchKeyException e) {
             return Optional.empty();
@@ -181,7 +204,8 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
     @Override
     public void delete(String bucket, String key) {
         try {
-            internal.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
+            internal.deleteObject(
+                    DeleteObjectRequest.builder().bucket(bucket).key(key).build());
         } catch (NoSuchKeyException e) {
             // 已不存在：幂等（S3 / MinIO 删除不存在的键本来也返回 204）
         } catch (S3Exception e) {
@@ -190,7 +214,8 @@ public final class S3ObjectStorage implements ObjectStorage, AutoCloseable {
     }
 
     private static boolean isNoSuchUpload(S3Exception e) {
-        return e.awsErrorDetails() != null && "NoSuchUpload".equals(e.awsErrorDetails().errorCode());
+        return e.awsErrorDetails() != null
+                && "NoSuchUpload".equals(e.awsErrorDetails().errorCode());
     }
 
     @Override

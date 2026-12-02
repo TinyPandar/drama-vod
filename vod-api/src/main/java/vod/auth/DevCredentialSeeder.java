@@ -23,16 +23,21 @@ public class DevCredentialSeeder implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         if (rawKey == null || rawKey.isBlank()) return;
         String hash = ApiKeys.sha256(rawKey);
-        Integer existing = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM vod_api_credential WHERE key_hash = ?", Integer.class, hash);
+        Integer existing =
+                jdbc.queryForObject("SELECT COUNT(*) FROM vod_api_credential WHERE key_hash = ?", Integer.class, hash);
         if (existing != null && existing > 0) return;
-        Long tenantId = jdbc.query("SELECT id FROM vod_tenant WHERE name = 'drama-demo'",
-                (rs, n) -> rs.getLong(1)).stream().findFirst().orElse(null);
+        Long tenantId =
+                jdbc.query("SELECT id FROM vod_tenant WHERE name = 'drama-demo'", (rs, n) -> rs.getLong(1)).stream()
+                        .findFirst()
+                        .orElse(null);
         if (tenantId == null) {
             jdbc.update("INSERT INTO vod_tenant(name, status) VALUES ('drama-demo', 'ACTIVE')");
             tenantId = jdbc.queryForObject("SELECT id FROM vod_tenant WHERE name = 'drama-demo'", Long.class);
         }
-        jdbc.update("INSERT INTO vod_api_credential(tenant_id, key_hash, scopes, status) VALUES (?,?,?, 'ACTIVE')",
-                tenantId, hash, "*");
+        jdbc.update(
+                "INSERT INTO vod_api_credential(tenant_id, key_hash, scopes, status) VALUES (?,?,?, 'ACTIVE')",
+                tenantId,
+                hash,
+                "*");
     }
 }

@@ -36,8 +36,7 @@ public interface ObjectStorage {
     void delete(String bucket, String key);
 
     /** 一个分片：complete 时 size 不参与（填 0 即可）；listParts 返回存储侧的 size。etag 不带引号。 */
-    record MultipartPart(int partNumber, String etag, long size) {
-    }
+    record MultipartPart(int partNumber, String etag, long size) {}
 
     class NoSuchUploadException extends RuntimeException {
         public NoSuchUploadException(String message) {

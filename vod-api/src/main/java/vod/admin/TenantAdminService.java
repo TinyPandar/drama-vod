@@ -1,15 +1,5 @@
 package vod.admin;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import vod.auth.ApiKeyCache;
-import vod.auth.ApiKeys;
-import vod.upload.UploadService;
-
 import java.security.SecureRandom;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -24,6 +14,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import vod.auth.ApiKeyCache;
+import vod.auth.ApiKeys;
+import vod.upload.UploadService;
 
 /**
  * 管理端：租户（创建、列表、启用/停用、配额）与 API Key（创建、列表、撤销、轮换）。
@@ -40,10 +39,16 @@ public class TenantAdminService {
         out.put("id", rs.getLong("id"));
         out.put("name", rs.getString("name"));
         out.put("status", rs.getString("status"));
-        out.put("storage_quota_bytes", rs.getObject("storage_quota_bytes") == null ? null : rs.getLong("storage_quota_bytes"));
+        out.put(
+                "storage_quota_bytes",
+                rs.getObject("storage_quota_bytes") == null ? null : rs.getLong("storage_quota_bytes"));
         out.put("storage_used_bytes", rs.getLong("storage_used_bytes"));
-        out.put("max_concurrent_jobs", rs.getObject("max_concurrent_jobs") == null ? null : rs.getInt("max_concurrent_jobs"));
-        out.put("max_daily_transcodes", rs.getObject("max_daily_transcodes") == null ? null : rs.getInt("max_daily_transcodes"));
+        out.put(
+                "max_concurrent_jobs",
+                rs.getObject("max_concurrent_jobs") == null ? null : rs.getInt("max_concurrent_jobs"));
+        out.put(
+                "max_daily_transcodes",
+                rs.getObject("max_daily_transcodes") == null ? null : rs.getInt("max_daily_transcodes"));
         out.put("active_keys", rs.getInt("active_keys"));
         out.put("created_at", iso(rs.getTimestamp("created_at")));
         return out;
@@ -61,17 +66,20 @@ public class TenantAdminService {
         out.put("revoked_at", iso(rs.getTimestamp("revoked_at")));
         return out;
     };
-    private static final String TENANT_SELECT = "SELECT t.id, t.name, t.status, t.storage_quota_bytes, t.storage_used_bytes, "
-            + "t.max_concurrent_jobs, t.max_daily_transcodes, t.created_at, "
-            + "(SELECT COUNT(*) FROM vod_api_credential c WHERE c.tenant_id = t.id AND c.status = 'ACTIVE' "
-            + "AND (c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)) AS active_keys FROM vod_tenant t";
+    private static final String TENANT_SELECT =
+            "SELECT t.id, t.name, t.status, t.storage_quota_bytes, t.storage_used_bytes, "
+                    + "t.max_concurrent_jobs, t.max_daily_transcodes, t.created_at, "
+                    + "(SELECT COUNT(*) FROM vod_api_credential c WHERE c.tenant_id = t.id AND c.status = 'ACTIVE' "
+                    + "AND (c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)) AS active_keys FROM vod_tenant t";
 
     private final JdbcTemplate jdbc;
     private final long maxKeyTtlSeconds;
     private final ApiKeyCache keyCache;
 
-    public TenantAdminService(JdbcTemplate jdbc, @Value("${vod.admin.max-key-ttl-seconds:0}") long maxKeyTtlSeconds,
-                              ApiKeyCache keyCache) {
+    public TenantAdminService(
+            JdbcTemplate jdbc,
+            @Value("${vod.admin.max-key-ttl-seconds:0}") long maxKeyTtlSeconds,
+            ApiKeyCache keyCache) {
         this.jdbc = jdbc;
         this.maxKeyTtlSeconds = maxKeyTtlSeconds;
         this.keyCache = keyCache;
@@ -104,7 +112,8 @@ public class TenantAdminService {
         if (body == null) body = Map.of();
         if (body.containsKey("name")) {
             String name = name(body.get("name"), true);
-            Integer dup = jdbc.queryForObject("SELECT COUNT(*) FROM vod_tenant WHERE name = ? AND id <> ?", Integer.class, name, id);
+            Integer dup = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM vod_tenant WHERE name = ? AND id <> ?", Integer.class, name, id);
             if (dup != null && dup > 0) throw new UploadService.ConflictException("tenant name already exists");
             jdbc.update("UPDATE vod_tenant SET name = ? WHERE id = ?", name, id);
         }
@@ -114,7 +123,7 @@ public class TenantAdminService {
                 throw new IllegalArgumentException("status must be ACTIVE or DISABLED");
             }
             jdbc.update("UPDATE vod_tenant SET status = ? WHERE id = ?", status, id);
-            keyCache.invalidateTenant(id);  // plan/capacity：本实例提交后立即生效，其他实例最多晚 key-cache-ttl-ms
+            keyCache.invalidateTenant(id); // plan/capacity：本实例提交后立即生效，其他实例最多晚 key-cache-ttl-ms
         }
         applyLimits(id, body);
         return tenant(id);
@@ -123,23 +132,32 @@ public class TenantAdminService {
     private void applyLimits(long id, Map<String, Object> body) {
         if (body == null) return;
         if (body.containsKey("storage_quota_bytes")) {
-            jdbc.update("UPDATE vod_tenant SET storage_quota_bytes = ? WHERE id = ?",
-                    nonNegativeLong(body.get("storage_quota_bytes"), "storage_quota_bytes"), id);
+            jdbc.update(
+                    "UPDATE vod_tenant SET storage_quota_bytes = ? WHERE id = ?",
+                    nonNegativeLong(body.get("storage_quota_bytes"), "storage_quota_bytes"),
+                    id);
         }
         if (body.containsKey("max_concurrent_jobs")) {
-            jdbc.update("UPDATE vod_tenant SET max_concurrent_jobs = ? WHERE id = ?",
-                    nonNegativeInt(body.get("max_concurrent_jobs"), "max_concurrent_jobs"), id);
+            jdbc.update(
+                    "UPDATE vod_tenant SET max_concurrent_jobs = ? WHERE id = ?",
+                    nonNegativeInt(body.get("max_concurrent_jobs"), "max_concurrent_jobs"),
+                    id);
         }
         if (body.containsKey("max_daily_transcodes")) {
-            jdbc.update("UPDATE vod_tenant SET max_daily_transcodes = ? WHERE id = ?",
-                    nonNegativeInt(body.get("max_daily_transcodes"), "max_daily_transcodes"), id);
+            jdbc.update(
+                    "UPDATE vod_tenant SET max_daily_transcodes = ? WHERE id = ?",
+                    nonNegativeInt(body.get("max_daily_transcodes"), "max_daily_transcodes"),
+                    id);
         }
     }
 
     public List<Map<String, Object>> keys(long tenantId) {
         tenant(tenantId);
-        return jdbc.query("SELECT id, tenant_id, name, key_prefix, scopes, status, expires_at, created_at, revoked_at "
-                + "FROM vod_api_credential WHERE tenant_id = ? ORDER BY id DESC", KEY_ROW, tenantId);
+        return jdbc.query(
+                "SELECT id, tenant_id, name, key_prefix, scopes, status, expires_at, created_at, revoked_at "
+                        + "FROM vod_api_credential WHERE tenant_id = ? ORDER BY id DESC",
+                KEY_ROW,
+                tenantId);
     }
 
     /** body：name、scopes（数组或逗号分隔，默认 upload,asset,job）、expires_at（ISO-8601）或 ttl_seconds。 */
@@ -156,8 +174,10 @@ public class TenantAdminService {
     @Transactional
     public Map<String, Object> revokeKey(long keyId) {
         var before = key(keyId);
-        jdbc.update("UPDATE vod_api_credential SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP "
-                + "WHERE id = ? AND status = 'ACTIVE'", keyId);
+        jdbc.update(
+                "UPDATE vod_api_credential SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP "
+                        + "WHERE id = ? AND status = 'ACTIVE'",
+                keyId);
         keyCache.invalidateTenant((Long) before.get("tenant_id"));
         return key(keyId);
     }
@@ -168,8 +188,11 @@ public class TenantAdminService {
      */
     @Transactional
     public Map<String, Object> rotateKey(long keyId, Map<String, Object> body) {
-        var rows = jdbc.query("SELECT tenant_id, name, scopes, status, expires_at FROM vod_api_credential WHERE id = ? FOR UPDATE",
-                (rs, n) -> new Object[]{rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getTimestamp(5)},
+        var rows = jdbc.query(
+                "SELECT tenant_id, name, scopes, status, expires_at FROM vod_api_credential WHERE id = ? FOR UPDATE",
+                (rs, n) -> new Object[] {
+                    rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getTimestamp(5)
+                },
                 keyId);
         if (rows.isEmpty()) throw new NotFound("key not found");
         Object[] old = rows.get(0);
@@ -185,9 +208,11 @@ public class TenantAdminService {
                 jdbc.update("UPDATE vod_api_credential SET expires_at = ? WHERE id = ?", until, keyId);
             }
         } else {
-            jdbc.update("UPDATE vod_api_credential SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP WHERE id = ?", keyId);
+            jdbc.update(
+                    "UPDATE vod_api_credential SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    keyId);
         }
-        keyCache.invalidateTenant((Long) old[0]);  // 撤销或缩短了旧 key 的有效期，缓存里的旧条目作废
+        keyCache.invalidateTenant((Long) old[0]); // 撤销或缩短了旧 key 的有效期，缓存里的旧条目作废
         var out = issue((Long) old[0], (String) old[1], (String) old[2], (Timestamp) old[4]);
         out.put("rotated_from", keyId);
         out.put("previous_key", key(keyId));
@@ -195,8 +220,11 @@ public class TenantAdminService {
     }
 
     private Map<String, Object> key(long keyId) {
-        var rows = jdbc.query("SELECT id, tenant_id, name, key_prefix, scopes, status, expires_at, created_at, revoked_at "
-                + "FROM vod_api_credential WHERE id = ?", KEY_ROW, keyId);
+        var rows = jdbc.query(
+                "SELECT id, tenant_id, name, key_prefix, scopes, status, expires_at, created_at, revoked_at "
+                        + "FROM vod_api_credential WHERE id = ?",
+                KEY_ROW,
+                keyId);
         if (rows.isEmpty()) throw new NotFound("key not found");
         return rows.get(0);
     }
@@ -206,8 +234,15 @@ public class TenantAdminService {
         RANDOM.nextBytes(raw);
         String plaintext = "vk_" + Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         String prefix = plaintext.substring(0, 10);
-        long id = insert("INSERT INTO vod_api_credential(tenant_id, key_hash, scopes, status, expires_at, name, key_prefix) "
-                + "VALUES (?,?,?, 'ACTIVE', ?,?,?)", tenantId, ApiKeys.sha256(plaintext), scopes, expiresAt, name, prefix);
+        long id = insert(
+                "INSERT INTO vod_api_credential(tenant_id, key_hash, scopes, status, expires_at, name, key_prefix) "
+                        + "VALUES (?,?,?, 'ACTIVE', ?,?,?)",
+                tenantId,
+                ApiKeys.sha256(plaintext),
+                scopes,
+                expiresAt,
+                name,
+                prefix);
         var out = new LinkedHashMap<String, Object>(key(id));
         // 明文只在这一次响应里出现。
         out.put("api_key", plaintext);
@@ -215,10 +250,12 @@ public class TenantAdminService {
     }
 
     private Timestamp expiry(Object expiresAt, Object ttlSeconds) {
-        if (expiresAt != null && ttlSeconds != null) throw new IllegalArgumentException("give expires_at or ttl_seconds, not both");
+        if (expiresAt != null && ttlSeconds != null)
+            throw new IllegalArgumentException("give expires_at or ttl_seconds, not both");
         Instant at = null;
         if (expiresAt != null) {
-            if (!(expiresAt instanceof String s)) throw new IllegalArgumentException("expires_at must be an ISO-8601 string");
+            if (!(expiresAt instanceof String s))
+                throw new IllegalArgumentException("expires_at must be an ISO-8601 string");
             try {
                 at = Instant.parse(s);
             } catch (DateTimeParseException e) {
@@ -229,7 +266,8 @@ public class TenantAdminService {
             if (ttl == 0) throw new IllegalArgumentException("ttl_seconds must be positive");
             at = Instant.now().plusSeconds(ttl);
         }
-        if (at != null && !at.isAfter(Instant.now())) throw new IllegalArgumentException("expiry must be in the future");
+        if (at != null && !at.isAfter(Instant.now()))
+            throw new IllegalArgumentException("expiry must be in the future");
         if (maxKeyTtlSeconds > 0) {
             Instant max = Instant.now().plusSeconds(maxKeyTtlSeconds);
             if (at == null || at.isAfter(max)) at = max;
@@ -271,7 +309,8 @@ public class TenantAdminService {
 
     private static Long nonNegativeLong(Object raw, String field) {
         if (raw == null) return null;
-        if (!(raw instanceof Integer || raw instanceof Long)) throw new IllegalArgumentException(field + " must be an integer or null");
+        if (!(raw instanceof Integer || raw instanceof Long))
+            throw new IllegalArgumentException(field + " must be an integer or null");
         long v = ((Number) raw).longValue();
         if (v < 0) throw new IllegalArgumentException(field + " must be >= 0 (0 = unlimited)");
         return v;
@@ -290,11 +329,13 @@ public class TenantAdminService {
 
     private long insert(String sql, Object... args) {
         var keys = new GeneratedKeyHolder();
-        jdbc.update(con -> {
-            PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
-            for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
-            return ps;
-        }, keys);
+        jdbc.update(
+                con -> {
+                    PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+                    for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
+                    return ps;
+                },
+                keys);
         return UploadService.generatedId(keys);
     }
 

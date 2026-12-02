@@ -1,10 +1,10 @@
 package vod.media;
 
-import org.junit.jupiter.api.Test;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
 
 class CompatVectorsTest {
     @Test
@@ -27,7 +27,8 @@ class CompatVectorsTest {
                 HlsSigner.masterUrl(1_700_000_000L, 12, "dev-hls"));
         String v1 = HlsSigner.v1MasterUrl(1_700_000_000L, 12, "dev-hls");
         org.junit.jupiter.api.Assertions.assertTrue(v1.startsWith("/hls/v1/"));
-        org.junit.jupiter.api.Assertions.assertNotEquals(HlsSigner.signature(1_700_000_000L, 12, "dev-hls"),
+        org.junit.jupiter.api.Assertions.assertNotEquals(
+                HlsSigner.signature(1_700_000_000L, 12, "dev-hls"),
                 HlsSigner.v1Signature(1_700_000_000L, 12, "dev-hls"));
     }
 }

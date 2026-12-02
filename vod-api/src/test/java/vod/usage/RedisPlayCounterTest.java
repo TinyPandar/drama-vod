@@ -1,22 +1,21 @@
 package vod.usage;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import io.lettuce.core.RedisClient;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 /**
  * 真 Redis 上验证 {@link RedisPlayCounter}：RENAME 快照与并发 HINCRBY 之间不丢不重。
@@ -51,7 +50,9 @@ class RedisPlayCounterTest {
     }
 
     static long sum(List<PlayCounter.Snapshot> snaps, long tenant) {
-        return snaps.stream().mapToLong(s -> s.counts().getOrDefault(tenant, 0L)).sum();
+        return snaps.stream()
+                .mapToLong(s -> s.counts().getOrDefault(tenant, 0L))
+                .sum();
     }
 
     @Test
@@ -82,7 +83,7 @@ class RedisPlayCounterTest {
             }));
         }
         long seen = 0;
-        var snapper = new RedisPlayCounter(new SimpleMeterRegistry(), true, URL, 1000);  // 另一个「实例」
+        var snapper = new RedisPlayCounter(new SimpleMeterRegistry(), true, URL, 1000); // 另一个「实例」
         try {
             while (running.get()) {
                 for (var s : snapper.snapshot()) {

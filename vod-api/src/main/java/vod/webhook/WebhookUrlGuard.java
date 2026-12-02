@@ -52,8 +52,11 @@ public final class WebhookUrlGuard {
         if (uri.getPort() == 0 || uri.getPort() > 65535) throw new IllegalArgumentException("bad port");
         String lower = host(uri);
         if (devAllowedHosts.contains(lower)) return uri;
-        if (lower.equals("localhost") || lower.endsWith(".localhost") || lower.equals("metadata.google.internal")
-                || lower.endsWith(".internal") || lower.endsWith(".local")) {
+        if (lower.equals("localhost")
+                || lower.endsWith(".localhost")
+                || lower.equals("metadata.google.internal")
+                || lower.endsWith(".internal")
+                || lower.endsWith(".local")) {
             throw new IllegalArgumentException("private host");
         }
         if (isPrivateLiteral(lower)) throw new IllegalArgumentException("private host");
@@ -94,15 +97,15 @@ public final class WebhookUrlGuard {
     static boolean isPublicV4(byte[] b) {
         int a0 = b[0] & 0xff, a1 = b[1] & 0xff, a2 = b[2] & 0xff;
         if (a0 == 0 || a0 == 10 || a0 == 127) return false;
-        if (a0 == 100 && a1 >= 64 && a1 <= 127) return false;          // 100.64.0.0/10 CGNAT
-        if (a0 == 169 && a1 == 254) return false;                        // 链路本地，含 169.254.169.254
+        if (a0 == 100 && a1 >= 64 && a1 <= 127) return false; // 100.64.0.0/10 CGNAT
+        if (a0 == 169 && a1 == 254) return false; // 链路本地，含 169.254.169.254
         if (a0 == 172 && a1 >= 16 && a1 <= 31) return false;
         if (a0 == 192 && a1 == 168) return false;
-        if (a0 == 192 && a1 == 0 && (a2 == 0 || a2 == 2)) return false;  // 192.0.0.0/24、192.0.2.0/24
-        if (a0 == 198 && (a1 == 18 || a1 == 19)) return false;           // 198.18.0.0/15
+        if (a0 == 192 && a1 == 0 && (a2 == 0 || a2 == 2)) return false; // 192.0.0.0/24、192.0.2.0/24
+        if (a0 == 198 && (a1 == 18 || a1 == 19)) return false; // 198.18.0.0/15
         if (a0 == 198 && a1 == 51 && a2 == 100) return false;
         if (a0 == 203 && a1 == 0 && a2 == 113) return false;
-        return a0 < 224;                                                 // 组播 224/4、保留 240/4、广播
+        return a0 < 224; // 组播 224/4、保留 240/4、广播
     }
 
     static boolean isPublicV6(byte[] b) {
@@ -119,23 +122,23 @@ public final class WebhookUrlGuard {
             for (int i = 4; i < 12; i++) zero &= b[i] == 0;
             return zero && isPublicV4(tail4(b));
         }
-        if ((b[0] & 0xe0) != 0x20) return false;                         // 只接受 2000::/3
+        if ((b[0] & 0xe0) != 0x20) return false; // 只接受 2000::/3
         if ((b[0] & 0xff) == 0x20 && (b[1] & 0xff) == 0x01) {
-            if (b[2] == 0x0d && (b[3] & 0xff) == 0xb8) return false;     // 2001:db8::/32 文档段
-            if (b[2] == 0 && b[3] == 0) return false;                    // 2001::/32 Teredo
+            if (b[2] == 0x0d && (b[3] & 0xff) == 0xb8) return false; // 2001:db8::/32 文档段
+            if (b[2] == 0 && b[3] == 0) return false; // 2001::/32 Teredo
         }
-        return !((b[0] & 0xff) == 0x20 && (b[1] & 0xff) == 0x02);        // 2002::/16 6to4
+        return !((b[0] & 0xff) == 0x20 && (b[1] & 0xff) == 0x02); // 2002::/16 6to4
     }
 
     private static byte[] tail4(byte[] b) {
-        return new byte[]{b[12], b[13], b[14], b[15]};
+        return new byte[] {b[12], b[13], b[14], b[15]};
     }
 
     /** URL 里直接写的 IP（IPv4 点分或 IPv6 字面量）是否不是公网。主机名返回 false，交给解析后的检查。 */
     static boolean isPrivateLiteral(String host) {
         if (host.indexOf(':') >= 0) {
             try {
-                return !isPublic(InetAddress.getByName(host));  // 含冒号必是 IPv6 字面量，不走 DNS
+                return !isPublic(InetAddress.getByName(host)); // 含冒号必是 IPv6 字面量，不走 DNS
             } catch (UnknownHostException e) {
                 return true;
             }

@@ -43,7 +43,8 @@ public final class HlsSigner {
      * file 只能是 Nginx 带 gen 的 location 能匹配的单段名字。
      */
     public static String v1GenFileUrl(long expires, long assetId, String gen, String file, String secret) {
-        if (file == null || !file.matches("[A-Za-z0-9_.-]+") || file.contains("..")) throw new IllegalArgumentException("file");
+        if (file == null || !file.matches("[A-Za-z0-9_.-]+") || file.contains(".."))
+            throw new IllegalArgumentException("file");
         return "/hls/v1/" + v1GenSignature(expires, assetId, gen, secret) + "/" + expires + "/" + assetId + "/" + gen
                 + "/" + file;
     }

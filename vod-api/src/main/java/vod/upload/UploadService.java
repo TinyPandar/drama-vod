@@ -1,5 +1,15 @@
 package vod.upload;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -8,9 +18,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import io.micrometer.core.instrument.MeterRegistry;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import vod.asset.AssetLifecycle;
 import vod.asset.AssetMetadata;
 import vod.job.OutboxWriter;
@@ -23,14 +30,6 @@ import vod.usage.UsageService;
 import vod.webhook.WebhookEvents;
 import vod.webhook.WebhookService;
 
-import java.sql.PreparedStatement;
-import java.sql.Statement;
-import java.sql.Timestamp;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.Map;
-
 @Service
 public class UploadService {
     public static final String PROFILE = "ladder_v1";
@@ -38,10 +37,16 @@ public class UploadService {
     public static final String ROLE_SOURCE = "SOURCE";
     public static final String MODE_PUT = "put";
     public static final String MODE_MULTIPART = "multipart";
-    public static final String SESSION_COLUMNS = "id, asset_id, status, object_key, expires_at, upload_mode, multipart_upload_id";
+    public static final String SESSION_COLUMNS =
+            "id, asset_id, status, object_key, expires_at, upload_mode, multipart_upload_id";
     public static final RowMapper<Session> SESSION_ROW = (rs, n) -> new Session(
-            rs.getLong("id"), rs.getLong("asset_id"), rs.getString("status"), rs.getString("object_key"),
-            rs.getTimestamp("expires_at") == null ? null : rs.getTimestamp("expires_at").toInstant(),
+            rs.getLong("id"),
+            rs.getLong("asset_id"),
+            rs.getString("status"),
+            rs.getString("object_key"),
+            rs.getTimestamp("expires_at") == null
+                    ? null
+                    : rs.getTimestamp("expires_at").toInstant(),
             rs.getString("upload_mode") == null ? MODE_PUT : rs.getString("upload_mode"),
             rs.getString("multipart_upload_id"));
     private static final Logger log = LoggerFactory.getLogger(UploadService.class);
@@ -56,9 +61,17 @@ public class UploadService {
     private final MeterRegistry registry;
     private final AssetMetadata metadata;
 
-    public UploadService(JdbcTemplate jdbc, ObjectStorage storage, OutboxWriter outbox,
-                         UsageService usage, QuotaService quotas, WebhookEvents events, UploadPolicy policy,
-                         PosterUrls posters, MeterRegistry registry, AssetMetadata metadata) {
+    public UploadService(
+            JdbcTemplate jdbc,
+            ObjectStorage storage,
+            OutboxWriter outbox,
+            UsageService usage,
+            QuotaService quotas,
+            WebhookEvents events,
+            UploadPolicy policy,
+            PosterUrls posters,
+            MeterRegistry registry,
+            AssetMetadata metadata) {
         this.metadata = metadata;
         this.posters = posters;
         this.registry = registry;
@@ -82,15 +95,22 @@ public class UploadService {
      * contentType 只对 multipart 有意义（写进最终对象）；complete 仍以 HEAD 为准。
      */
     @Transactional
-    public Map<String, Object> open(long tenantId, String idempotencyKey, boolean encrypted, String filename,
-                                    String mode, String contentType) {
+    public Map<String, Object> open(
+            long tenantId, String idempotencyKey, boolean encrypted, String filename, String mode, String contentType) {
         return open(tenantId, idempotencyKey, encrypted, filename, mode, contentType, null, java.util.List.of());
     }
 
     /** 路线 B：可选 title / tags 写到新资产上（同一事务）；Idempotency-Key 重放不改已有资产的元数据。 */
     @Transactional
-    public Map<String, Object> open(long tenantId, String idempotencyKey, boolean encrypted, String filename,
-                                    String mode, String contentType, String title, java.util.List<String> tags) {
+    public Map<String, Object> open(
+            long tenantId,
+            String idempotencyKey,
+            boolean encrypted,
+            String filename,
+            String mode,
+            String contentType,
+            String title,
+            java.util.List<String> tags) {
         String uploadMode = mode(mode);
         String ext = policy.extensionFor(filename);
         String multipartType = MODE_MULTIPART.equals(uploadMode) ? policy.multipartContentType(ext, contentType) : null;
@@ -108,7 +128,12 @@ public class UploadService {
             sessionId = insert(
                     "INSERT INTO vod_upload_session(tenant_id, asset_id, idempotency_key, status, expires_at, upload_mode) "
                             + "VALUES (?,?,?,?,?,?)",
-                    tenantId, 0L, idem, "OPEN", Timestamp.from(expiresAt), uploadMode);
+                    tenantId,
+                    0L,
+                    idem,
+                    "OPEN",
+                    Timestamp.from(expiresAt),
+                    uploadMode);
         } catch (DuplicateKeyException duplicate) {
             // FOR UPDATE 读最新已提交行，REPEATABLE READ 快照看不到对方刚提交的会话。
             var existing = sessionByIdempotencyKey(tenantId, idem, true);
@@ -117,16 +142,31 @@ public class UploadService {
         }
         long assetId = insert(
                 "INSERT INTO vod_media_asset(tenant_id, status, source_bucket, source_key, encrypted) VALUES (?,?,?,?,?)",
-                tenantId, "UPLOADING", SOURCE_BUCKET, "", encrypted ? 1 : 0);
+                tenantId,
+                "UPLOADING",
+                SOURCE_BUCKET,
+                "",
+                encrypted ? 1 : 0);
         String key = "raw/t" + tenantId + "/" + assetId + "/source." + ext;
         long objectId = insert(
                 "INSERT INTO vod_storage_object(tenant_id, bucket, object_key, role) VALUES (?,?,?,?)",
-                tenantId, SOURCE_BUCKET, key, ROLE_SOURCE);
+                tenantId,
+                SOURCE_BUCKET,
+                key,
+                ROLE_SOURCE);
         // source_bucket / source_key 与 storage_object 同一事务双写：Python Worker 仍直接读这两列。
-        jdbc.update("UPDATE vod_media_asset SET source_key = ?, source_object_id = ? WHERE id = ? AND tenant_id = ?",
-                key, objectId, assetId, tenantId);
-        jdbc.update("UPDATE vod_upload_session SET asset_id = ?, object_key = ? WHERE id = ? AND tenant_id = ?",
-                assetId, key, sessionId, tenantId);
+        jdbc.update(
+                "UPDATE vod_media_asset SET source_key = ?, source_object_id = ? WHERE id = ? AND tenant_id = ?",
+                key,
+                objectId,
+                assetId,
+                tenantId);
+        jdbc.update(
+                "UPDATE vod_upload_session SET asset_id = ?, object_key = ? WHERE id = ? AND tenant_id = ?",
+                assetId,
+                key,
+                sessionId,
+                tenantId);
         metadata.initial(tenantId, assetId, title, tags == null ? java.util.List.of() : tags);
         if (MODE_PUT.equals(uploadMode)) {
             return putResponse(new Session(sessionId, assetId, "OPEN", key, expiresAt, MODE_PUT, null));
@@ -134,8 +174,11 @@ public class UploadService {
         // 放在最后一步：前面的插入失败就不会在存储侧留下 upload；本事务之后若回滚，提交后回调里 abort 掉。
         String uploadId = storage.createMultipart(SOURCE_BUCKET, key, multipartType);
         abortIfRolledBack(key, uploadId);
-        jdbc.update("UPDATE vod_upload_session SET multipart_upload_id = ? WHERE id = ? AND tenant_id = ?",
-                uploadId, sessionId, tenantId);
+        jdbc.update(
+                "UPDATE vod_upload_session SET multipart_upload_id = ? WHERE id = ? AND tenant_id = ?",
+                uploadId,
+                sessionId,
+                tenantId);
         multipartEvent("created");
         return multipartResponse(new Session(sessionId, assetId, "OPEN", key, expiresAt, MODE_MULTIPART, uploadId));
     }
@@ -197,14 +240,17 @@ public class UploadService {
     public Map<String, Object> complete(long tenantId, long sessionId, String traceId, boolean allowExpiredAssembled) {
         var sessions = jdbc.query(
                 "SELECT " + SESSION_COLUMNS + " FROM vod_upload_session WHERE id = ? AND tenant_id = ? FOR UPDATE",
-                SESSION_ROW, sessionId, tenantId);
+                SESSION_ROW,
+                sessionId,
+                tenantId);
         if (sessions.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         Session session = sessions.get(0);
         long assetId = session.assetId();
         var jobs = jdbc.query(
                 "SELECT id, status FROM vod_transcode_job WHERE asset_id = ? AND profile = ?",
                 (rs, n) -> Map.<String, Object>of("job_id", rs.getLong(1), "job_status", rs.getString(2)),
-                assetId, PROFILE);
+                assetId,
+                PROFILE);
         // 已经建过任务：重复 complete 直接返回原任务，不再 HEAD，也不把资产状态改回 UPLOADED。
         if (!jobs.isEmpty()) return jobResult(assetId, jobs.get(0));
         if (!"OPEN".equals(session.status())) throw new ConflictException("upload session is not open");
@@ -215,7 +261,9 @@ public class UploadService {
                 "SELECT o.id, o.bucket, o.object_key FROM vod_media_asset a "
                         + "JOIN vod_storage_object o ON o.id = a.source_object_id AND o.tenant_id = a.tenant_id "
                         + "WHERE a.id = ? AND a.tenant_id = ?",
-                (rs, n) -> new SourceRef(rs.getLong(1), rs.getString(2), rs.getString(3)), assetId, tenantId);
+                (rs, n) -> new SourceRef(rs.getLong(1), rs.getString(2), rs.getString(3)),
+                assetId,
+                tenantId);
         if (sources.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         SourceRef source = sources.get(0);
         ObjectHead head = storage.head(source.bucket(), source.key())
@@ -224,15 +272,27 @@ public class UploadService {
         // Phase 5：锁租户行后检查并发与每日转码配额（429），同一租户建任务的事务从这里开始串行。
         // 放在 HEAD 之后，不在锁里等对象存储；加锁顺序会话 → 租户 → 对象 → 资产 → 任务，见 QuotaService。
         quotas.checkNewTranscode(tenantId);
-        jdbc.update("UPDATE vod_storage_object SET size = ?, etag = ?, content_type = ?, checksum = ? WHERE id = ? AND tenant_id = ?",
-                head.size(), head.etag(), head.contentType(), head.checksum(), source.id(), tenantId);
-        jdbc.update("UPDATE vod_media_asset SET status = 'UPLOADED', source_size = ? WHERE id = ? AND tenant_id = ?",
-                head.size(), assetId, tenantId);
+        jdbc.update(
+                "UPDATE vod_storage_object SET size = ?, etag = ?, content_type = ?, checksum = ? WHERE id = ? AND tenant_id = ?",
+                head.size(),
+                head.etag(),
+                head.contentType(),
+                head.checksum(),
+                source.id(),
+                tenantId);
+        jdbc.update(
+                "UPDATE vod_media_asset SET status = 'UPLOADED', source_size = ? WHERE id = ? AND tenant_id = ?",
+                head.size(),
+                assetId,
+                tenantId);
         long jobId;
         try {
             jobId = insert(
                     "INSERT INTO vod_transcode_job(tenant_id, asset_id, profile, status) VALUES (?,?,?,?)",
-                    tenantId, assetId, PROFILE, "PENDING");
+                    tenantId,
+                    assetId,
+                    PROFILE,
+                    "PENDING");
         } catch (DuplicateKeyException duplicate) {
             // 并发 complete: 另一个事务已经建了同一个 (asset_id, profile) 的任务。
             // FOR UPDATE 读取最新已提交行，避免 REPEATABLE READ 快照看不到它；
@@ -240,15 +300,20 @@ public class UploadService {
             var existing = jdbc.query(
                     "SELECT id, status FROM vod_transcode_job WHERE asset_id = ? AND profile = ? FOR UPDATE",
                     (rs, n) -> Map.<String, Object>of("job_id", rs.getLong(1), "job_status", rs.getString(2)),
-                    assetId, PROFILE);
+                    assetId,
+                    PROFILE);
             if (existing.isEmpty()) throw duplicate;
             return jobResult(assetId, existing.get(0));
         }
         // 配额放在任务插入成功之后：并发重复 complete 只有赢家占用；超限抛异常，整个事务（含任务）回滚。
         usage.reserveStorage(tenantId, head.size());
         outbox.enqueue(tenantId, jobId, assetId, traceId);
-        jdbc.update("UPDATE vod_upload_session SET status = 'COMPLETED', checksum = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
-                head.checksum(), Timestamp.from(Instant.now()), sessionId, tenantId);
+        jdbc.update(
+                "UPDATE vod_upload_session SET status = 'COMPLETED', checksum = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
+                head.checksum(),
+                Timestamp.from(Instant.now()),
+                sessionId,
+                tenantId);
         usage.addUpload(tenantId, head.size());
         // Phase 5：不再在 afterCommit 里同步发 HTTP；事件随本事务提交，由 WebhookDispatcher 异步投递。
         events.recordForJob(jobId, WebhookService.REQUESTED, "upload");
@@ -260,8 +325,8 @@ public class UploadService {
         public static final AssetFilter NONE = new AssetFilter(null, null, null);
     }
 
-    public static final java.util.Set<String> ASSET_STATUSES =
-            java.util.Set.of("UPLOADING", "UPLOADED", "TRANSCODING", "READY", "FAILED", "CANCELLED", AssetLifecycle.DELETED);
+    public static final java.util.Set<String> ASSET_STATUSES = java.util.Set.of(
+            "UPLOADING", "UPLOADED", "TRANSCODING", "READY", "FAILED", "CANCELLED", AssetLifecycle.DELETED);
 
     /** 按 id 倒序的游标分页：cursor 是上一页最后一个 id，next_cursor 为 null 表示没有下一页。 */
     public Map<String, Object> assets(long tenantId, int limit, Long cursor) {
@@ -269,8 +334,9 @@ public class UploadService {
     }
 
     public Map<String, Object> assets(long tenantId, int limit, Long cursor, AssetFilter filter) {
-        var sql = new StringBuilder("SELECT a.id, a.status, a.source_size, a.encrypted, a.hls_prefix, a.poster_key, a.title, a.created_at "
-                + "FROM vod_media_asset a WHERE a.tenant_id = ?");
+        var sql = new StringBuilder(
+                "SELECT a.id, a.status, a.source_size, a.encrypted, a.hls_prefix, a.poster_key, a.title, a.created_at "
+                        + "FROM vod_media_asset a WHERE a.tenant_id = ?");
         var args = new java.util.ArrayList<Object>();
         args.add(tenantId);
         if (filter.status() != null) {
@@ -287,7 +353,8 @@ public class UploadService {
             if (id != null) args.add(id);
         }
         if (filter.tag() != null) {
-            sql.append(" AND EXISTS (SELECT 1 FROM vod_asset_tag t WHERE t.asset_id = a.id AND t.tenant_id = a.tenant_id AND t.tag = ?)");
+            sql.append(
+                    " AND EXISTS (SELECT 1 FROM vod_asset_tag t WHERE t.asset_id = a.id AND t.tenant_id = a.tenant_id AND t.tag = ?)");
             args.add(filter.tag());
         }
         if (cursor != null) {
@@ -297,7 +364,8 @@ public class UploadService {
         sql.append(" ORDER BY a.id DESC LIMIT ?");
         args.add(limit + 1);
         long exp = posters.defaultExpiry();
-        var rows = jdbc.query(sql.toString(),
+        var rows = jdbc.query(
+                sql.toString(),
                 (rs, n) -> {
                     var row = new LinkedHashMap<String, Object>();
                     row.put("id", rs.getLong("id"));
@@ -305,8 +373,10 @@ public class UploadService {
                     row.put("source_size", rs.getObject("source_size") == null ? 0 : rs.getLong("source_size"));
                     row.put("encrypted", rs.getInt("encrypted") == 1);
                     // Phase 6：封面签名地址，没有封面为 null。
-                    row.put("poster_url", posters.urlOrNull(rs.getLong("id"), rs.getString("hls_prefix"),
-                            rs.getString("poster_key"), exp));
+                    row.put(
+                            "poster_url",
+                            posters.urlOrNull(
+                                    rs.getLong("id"), rs.getString("hls_prefix"), rs.getString("poster_key"), exp));
                     row.put("title", rs.getString("title"));
                     row.put("created_at", iso(rs.getTimestamp("created_at")));
                     return (Map<String, Object>) row;
@@ -361,7 +431,8 @@ public class UploadService {
                     out.put("updated_at", iso(rs.getTimestamp("updated_at")));
                     out.put("template_id", rs.getObject("template_id") == null ? null : rs.getLong("template_id"));
                     return out;
-                }, jobId);
+                },
+                jobId);
         if (rows.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         return rows.get(0);
     }
@@ -378,7 +449,8 @@ public class UploadService {
                 (rs, n) -> {
                     TenantGuard.requireVisible(tenantId, rs.getLong("tenant_id"));
                     // 路线 B：已删除的资产对租户不可见（列表默认也不含），删除接口自己返回删除结果。
-                    if (AssetLifecycle.DELETED.equals(rs.getString("status"))) throw new TenantGuard.ResourceNotVisibleException();
+                    if (AssetLifecycle.DELETED.equals(rs.getString("status")))
+                        throw new TenantGuard.ResourceNotVisibleException();
                     var out = new LinkedHashMap<String, Object>();
                     out.put("id", rs.getLong("id"));
                     out.put("status", rs.getString("status"));
@@ -388,8 +460,13 @@ public class UploadService {
                     out.put("duration_ms", rs.getObject("duration_ms") == null ? null : rs.getInt("duration_ms"));
                     out.put("width", rs.getObject("width") == null ? null : rs.getInt("width"));
                     out.put("height", rs.getObject("height") == null ? null : rs.getInt("height"));
-                    out.put("poster_url", posters.urlOrNull(rs.getLong("id"), rs.getString("hls_prefix"),
-                            rs.getString("poster_key"), posters.defaultExpiry()));
+                    out.put(
+                            "poster_url",
+                            posters.urlOrNull(
+                                    rs.getLong("id"),
+                                    rs.getString("hls_prefix"),
+                                    rs.getString("poster_key"),
+                                    posters.defaultExpiry()));
                     Map<String, Object> source = null;
                     if (rs.getObject("object_id") != null) {
                         source = new LinkedHashMap<>();
@@ -406,7 +483,8 @@ public class UploadService {
                     out.put("created_at", iso(rs.getTimestamp("created_at")));
                     out.put("updated_at", iso(rs.getTimestamp("updated_at")));
                     return out;
-                }, assetId);
+                },
+                assetId);
         if (rows.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         var out = rows.get(0);
         out.put("tags", metadata.tagsOf(java.util.List.of(assetId)).get(assetId));
@@ -417,7 +495,9 @@ public class UploadService {
         return jdbc.query(
                 "SELECT " + SESSION_COLUMNS + " FROM vod_upload_session "
                         + "WHERE tenant_id = ? AND idempotency_key = ?" + (forUpdate ? " FOR UPDATE" : ""),
-                SESSION_ROW, tenantId, idem);
+                SESSION_ROW,
+                tenantId,
+                idem);
     }
 
     /**
@@ -432,22 +512,27 @@ public class UploadService {
     }
 
     private Map<String, Object> sessionInfo(Session session) {
-        var jobs = jdbc.query("SELECT id, status FROM vod_transcode_job WHERE asset_id = ? AND profile = ?",
+        var jobs = jdbc.query(
+                "SELECT id, status FROM vod_transcode_job WHERE asset_id = ? AND profile = ?",
                 (rs, n) -> Map.<String, Object>of("job_id", rs.getLong(1), "job_status", rs.getString(2)),
-                session.assetId(), PROFILE);
+                session.assetId(),
+                PROFILE);
         var out = new LinkedHashMap<String, Object>();
         out.put("session_id", session.id());
         out.put("asset_id", session.assetId());
         out.put("session_status", session.status());
         if (session.multipart()) out.put("mode", MODE_MULTIPART);
-        out.put("expires_at", session.expiresAt() == null ? null : session.expiresAt().toString());
+        out.put(
+                "expires_at",
+                session.expiresAt() == null ? null : session.expiresAt().toString());
         out.put("job_id", jobs.isEmpty() ? null : jobs.get(0).get("job_id"));
         out.put("job_status", jobs.isEmpty() ? null : jobs.get(0).get("job_status"));
         return out;
     }
 
     private Map<String, Object> putResponse(Session session) {
-        long remainingMillis = Duration.between(Instant.now(), session.expiresAt()).toMillis();
+        long remainingMillis =
+                Duration.between(Instant.now(), session.expiresAt()).toMillis();
         int ttl = (int) Math.max(1, Math.min(policy.sessionTtlSeconds(), (remainingMillis + 999) / 1000));
         var out = new LinkedHashMap<String, Object>();
         out.put("session_id", session.id());
@@ -472,7 +557,8 @@ public class UploadService {
     }
 
     static int remainingSeconds(Session session) {
-        long remainingMillis = Duration.between(Instant.now(), session.expiresAt()).toMillis();
+        long remainingMillis =
+                Duration.between(Instant.now(), session.expiresAt()).toMillis();
         return (int) Math.max(1, Math.min(Integer.MAX_VALUE, (remainingMillis + 999) / 1000));
     }
 
@@ -490,11 +576,13 @@ public class UploadService {
 
     private long insert(String sql, Object... args) {
         var keys = new GeneratedKeyHolder();
-        jdbc.update(con -> {
-            PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
-            for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
-            return ps;
-        }, keys);
+        jdbc.update(
+                con -> {
+                    PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+                    for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
+                    return ps;
+                },
+                keys);
         return generatedId(keys);
     }
 
@@ -538,8 +626,8 @@ public class UploadService {
         }
     }
 
-    public record Session(long id, long assetId, String status, String objectKey, Instant expiresAt, String mode,
-                          String uploadId) {
+    public record Session(
+            long id, long assetId, String status, String objectKey, Instant expiresAt, String mode, String uploadId) {
         boolean expired(Instant now) {
             return expiresAt == null || !expiresAt.isAfter(now);
         }
@@ -549,6 +637,5 @@ public class UploadService {
         }
     }
 
-    private record SourceRef(long id, String bucket, String key) {
-    }
+    private record SourceRef(long id, String bucket, String key) {}
 }

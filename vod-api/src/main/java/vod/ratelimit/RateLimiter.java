@@ -1,19 +1,18 @@
 package vod.ratelimit;
 
-import io.micrometer.core.instrument.MeterRegistry;
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
-
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
 
 /**
  * 令牌桶限流（Phase 5）：租户 API（按租户）、管理登录（按客户端 IP）、出站 Webhook（按租户）。
@@ -26,7 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class RateLimiter {
     private static final Logger log = LoggerFactory.getLogger(RateLimiter.class);
-    private static final String SCRIPT = String.join("\n",
+    private static final String SCRIPT = String.join(
+            "\n",
             "local rate = tonumber(ARGV[1])",
             "local burst = tonumber(ARGV[2])",
             "local t = redis.call('TIME')",
@@ -65,16 +65,17 @@ public class RateLimiter {
     private volatile long redisRetryAt;
     private volatile long lastWarnAt;
 
-    public RateLimiter(MeterRegistry registry,
-                       @Value("${vod.ratelimit.enabled:true}") boolean enabled,
-                       @Value("${vod.ratelimit.redis-url:}") String redisUrl,
-                       @Value("${vod.ratelimit.redis-timeout-ms:200}") long redisTimeoutMs,
-                       @Value("${vod.ratelimit.tenant.rate-per-second:50}") double tenantRate,
-                       @Value("${vod.ratelimit.tenant.burst:200}") int tenantBurst,
-                       @Value("${vod.ratelimit.login.rate-per-second:0.2}") double loginRate,
-                       @Value("${vod.ratelimit.login.burst:10}") int loginBurst,
-                       @Value("${vod.ratelimit.webhook.rate-per-second:5}") double webhookRate,
-                       @Value("${vod.ratelimit.webhook.burst:20}") int webhookBurst) {
+    public RateLimiter(
+            MeterRegistry registry,
+            @Value("${vod.ratelimit.enabled:true}") boolean enabled,
+            @Value("${vod.ratelimit.redis-url:}") String redisUrl,
+            @Value("${vod.ratelimit.redis-timeout-ms:200}") long redisTimeoutMs,
+            @Value("${vod.ratelimit.tenant.rate-per-second:50}") double tenantRate,
+            @Value("${vod.ratelimit.tenant.burst:200}") int tenantBurst,
+            @Value("${vod.ratelimit.login.rate-per-second:0.2}") double loginRate,
+            @Value("${vod.ratelimit.login.burst:10}") int loginBurst,
+            @Value("${vod.ratelimit.webhook.rate-per-second:5}") double webhookRate,
+            @Value("${vod.ratelimit.webhook.burst:20}") int webhookBurst) {
         this.registry = registry;
         this.enabled = enabled;
         this.redisUrl = redisUrl == null ? "" : redisUrl.trim();
@@ -84,7 +85,8 @@ public class RateLimiter {
                 "login", new Limit(loginRate, loginBurst),
                 "webhook", new Limit(webhookRate, webhookBurst));
         if (enabled && this.redisUrl.isEmpty()) {
-            log.info("rate limiting uses in-process buckets (no vod.ratelimit.redis-url): limits apply per vod-api instance only");
+            log.info(
+                    "rate limiting uses in-process buckets (no vod.ratelimit.redis-url): limits apply per vod-api instance only");
         }
     }
 
@@ -101,7 +103,8 @@ public class RateLimiter {
         Decision d = null;
         if (!redisUrl.isEmpty()) d = redis(key, limit);
         if (d == null) d = memory(key, limit);
-        if (!d.allowed()) registry.counter("vod.ratelimit.rejected", "scope", scope).increment();
+        if (!d.allowed())
+            registry.counter("vod.ratelimit.rejected", "scope", scope).increment();
         return d;
     }
 
@@ -110,8 +113,13 @@ public class RateLimiter {
         if (now < redisRetryAt) return null;
         try {
             StatefulRedisConnection<String, String> conn = connection();
-            List<Object> out = conn.sync().eval(SCRIPT, ScriptOutputType.MULTI, new String[]{key},
-                    Double.toString(limit.ratePerSecond()), Integer.toString(limit.burst()));
+            List<Object> out = conn.sync()
+                    .eval(
+                            SCRIPT,
+                            ScriptOutputType.MULTI,
+                            new String[] {key},
+                            Double.toString(limit.ratePerSecond()),
+                            Integer.toString(limit.burst()));
             boolean allowed = ((Number) out.get(0)).longValue() == 1;
             long waitMs = ((Number) out.get(1)).longValue();
             return allowed ? Decision.OK : new Decision(false, Math.max(1, (waitMs + 999) / 1000));
@@ -120,7 +128,9 @@ public class RateLimiter {
             closeQuietly();
             if (now - lastWarnAt > 60_000) {
                 lastWarnAt = now;
-                log.warn("redis rate limiter unavailable, falling back to in-process buckets: {}", e.getClass().getSimpleName());
+                log.warn(
+                        "redis rate limiter unavailable, falling back to in-process buckets: {}",
+                        e.getClass().getSimpleName());
             }
             return null;
         }
@@ -147,7 +157,7 @@ public class RateLimiter {
     }
 
     private Decision memory(String key, Limit limit) {
-        if (memory.size() > 100_000) memory.clear();  // 防止大量不同 IP 撑爆内存；清空只会让额度暂时变松
+        if (memory.size() > 100_000) memory.clear(); // 防止大量不同 IP 撑爆内存；清空只会让额度暂时变松
         Bucket bucket = memory.computeIfAbsent(key, k -> new Bucket(limit.burst()));
         return bucket.take(limit, System.nanoTime());
     }

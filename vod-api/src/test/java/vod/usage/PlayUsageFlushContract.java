@@ -1,19 +1,18 @@
 package vod.usage;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.sql.Timestamp;
+import java.time.LocalDate;
+import java.util.Map;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-
-import javax.sql.DataSource;
-import java.sql.Timestamp;
-import java.time.LocalDate;
-import java.util.Map;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 开播用量暂存 + 写回的语义（plan/capacity）。H2（{@link PlayUsageFlusherH2Test}）和真 MySQL（{@link PlayUsageFlusherMysqlTest}）跑同一组用例。
@@ -41,12 +40,16 @@ abstract class PlayUsageFlushContract {
     }
 
     PlayUsageFlusher newFlusher() {
-        return new PlayUsageFlusher(counter, jdbc, new DataSourceTransactionManager(ds), new SimpleMeterRegistry(), 86400);
+        return new PlayUsageFlusher(
+                counter, jdbc, new DataSourceTransactionManager(ds), new SimpleMeterRegistry(), 86400);
     }
 
     long plays(long tenant, String day) {
-        var rows = jdbc.queryForList("SELECT play_requests FROM vod_usage_daily WHERE tenant_id = ? AND usage_day = ?",
-                Long.class, tenant, day);
+        var rows = jdbc.queryForList(
+                "SELECT play_requests FROM vod_usage_daily WHERE tenant_id = ? AND usage_day = ?",
+                Long.class,
+                tenant,
+                day);
         return rows.isEmpty() ? 0 : rows.get(0);
     }
 
@@ -65,12 +68,13 @@ abstract class PlayUsageFlushContract {
 
     @Test
     void flushAddsToExistingUsageRow() {
-        usage.addUpload(1, 100);           // 上传先建了当天的行
+        usage.addUpload(1, 100); // 上传先建了当天的行
         usage.addPlay(1);
         usage.addPlay(1);
         flusher.flushOnce();
         assertEquals(2, plays(1, today));
-        assertEquals(100L, jdbc.queryForObject("SELECT storage_bytes FROM vod_usage_daily WHERE tenant_id = 1", Long.class));
+        assertEquals(
+                100L, jdbc.queryForObject("SELECT storage_bytes FROM vod_usage_daily WHERE tenant_id = 1", Long.class));
         assertEquals(1, usage.today(1).get("transcode_jobs"));
     }
 
@@ -117,11 +121,18 @@ abstract class PlayUsageFlushContract {
 
     @Test
     void oldFlushRecordsArePruned() {
-        jdbc.update("INSERT INTO vod_usage_flush(batch_id, applied_at) VALUES (?, ?)", "old",
+        jdbc.update(
+                "INSERT INTO vod_usage_flush(batch_id, applied_at) VALUES (?, ?)",
+                "old",
                 new Timestamp(System.currentTimeMillis() - 2 * 86400_000L));
-        jdbc.update("INSERT INTO vod_usage_flush(batch_id, applied_at) VALUES (?, ?)", "recent",
+        jdbc.update(
+                "INSERT INTO vod_usage_flush(batch_id, applied_at) VALUES (?, ?)",
+                "recent",
                 new Timestamp(System.currentTimeMillis() - 60_000L));
         flusher.flushOnce();
-        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM vod_usage_flush WHERE batch_id IN ('old','recent')", Integer.class));
+        assertEquals(
+                1,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM vod_usage_flush WHERE batch_id IN ('old','recent')", Integer.class));
     }
 }

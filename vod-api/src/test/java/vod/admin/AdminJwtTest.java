@@ -1,12 +1,11 @@
 package vod.admin;
 
-import org.junit.jupiter.api.Test;
-
-import java.nio.charset.StandardCharsets;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.Test;
 
 class AdminJwtTest {
     private static final byte[] KEY = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8);
@@ -27,8 +26,11 @@ class AdminJwtTest {
         assertNull(AdminJwt.verify("vpt1.abc.def", KEY, 1500, 0), "play token is not an admin token");
         // 篡改 claims（改用户名）后签名不对
         String[] p = t.split("\\.");
-        String other = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
-                "{\"iss\":\"vod-api\",\"aud\":\"vod-admin\",\"sub\":\"root\",\"uid\":1,\"iat\":1000,\"exp\":9999}".getBytes());
+        String other = java.util.Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString(
+                        "{\"iss\":\"vod-api\",\"aud\":\"vod-admin\",\"sub\":\"root\",\"uid\":1,\"iat\":1000,\"exp\":9999}"
+                                .getBytes());
         assertNull(AdminJwt.verify(p[0] + "." + p[1] + "." + other + "." + p[3], KEY, 1500, 0));
     }
 }

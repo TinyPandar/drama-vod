@@ -1,5 +1,12 @@
 package vod.upload;
 
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -8,14 +15,6 @@ import org.springframework.transaction.annotation.Transactional;
 import vod.asset.AssetLifecycle;
 import vod.storage.ObjectStorage;
 import vod.tenant.TenantGuard;
-
-import java.sql.Timestamp;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.TreeSet;
 
 /**
  * Phase 6：Multipart 会话的分片签发、断点续传查询、complete 前的存储侧组合、abort。
@@ -34,8 +33,12 @@ public class MultipartUploads {
     private final UploadPolicy policy;
     private final UploadService uploads;
 
-    public MultipartUploads(JdbcTemplate jdbc, ObjectStorage storage, UploadPolicy policy, UploadService uploads,
-                            AssetLifecycle lifecycle) {
+    public MultipartUploads(
+            JdbcTemplate jdbc,
+            ObjectStorage storage,
+            UploadPolicy policy,
+            UploadService uploads,
+            AssetLifecycle lifecycle) {
         this.lifecycle = lifecycle;
         this.jdbc = jdbc;
         this.storage = storage;
@@ -52,7 +55,10 @@ public class MultipartUploads {
         for (int n : numbers) {
             var part = new LinkedHashMap<String, Object>();
             part.put("part_number", n);
-            part.put("url", storage.presignUploadPart(UploadService.SOURCE_BUCKET, session.objectKey(), session.uploadId(), n, ttl));
+            part.put(
+                    "url",
+                    storage.presignUploadPart(
+                            UploadService.SOURCE_BUCKET, session.objectKey(), session.uploadId(), n, ttl));
             parts.add(part);
         }
         var out = new LinkedHashMap<String, Object>();
@@ -101,8 +107,11 @@ public class MultipartUploads {
      */
     public Map<String, Object> complete(long tenantId, long sessionId, Object rawParts, String traceId) {
         UploadService.Session session = visible(tenantId, sessionId);
-        if (session.multipart() && "OPEN".equals(session.status()) && session.expired(Instant.now())
-                && !jobExists(session.assetId()) && assembledInStorage(session)) {
+        if (session.multipart()
+                && "OPEN".equals(session.status())
+                && session.expired(Instant.now())
+                && !jobExists(session.assetId())
+                && assembledInStorage(session)) {
             // N1：上次已组合成功、但建任务失败（比如配额 403），之后会话过期。对象已在桶里，照常 HEAD + 校验 + 建任务，
             // 不再 409 卡死。其他过期情况（没组合过）仍走下面原逻辑 409。会话锁内会再复核 OPEN。
             log.info("expired multipart session already assembled, continuing complete session={}", session.id());
@@ -110,7 +119,9 @@ public class MultipartUploads {
             uploads.multipartEvent("completed");
             return result;
         }
-        if (!session.multipart() || !"OPEN".equals(session.status()) || session.expired(Instant.now())
+        if (!session.multipart()
+                || !"OPEN".equals(session.status())
+                || session.expired(Instant.now())
                 || jobExists(session.assetId())) {
             return uploads.complete(tenantId, sessionId, traceId);
         }
@@ -144,9 +155,12 @@ public class MultipartUploads {
      */
     @Transactional
     public Map<String, Object> abort(long tenantId, long sessionId) {
-        var rows = jdbc.query("SELECT " + UploadService.SESSION_COLUMNS
+        var rows = jdbc.query(
+                "SELECT " + UploadService.SESSION_COLUMNS
                         + " FROM vod_upload_session WHERE id = ? AND tenant_id = ? FOR UPDATE",
-                UploadService.SESSION_ROW, sessionId, tenantId);
+                UploadService.SESSION_ROW,
+                sessionId,
+                tenantId);
         if (rows.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         UploadService.Session session = rows.get(0);
         if ("ABORTED".equals(session.status())) return aborted(session);
@@ -161,8 +175,12 @@ public class MultipartUploads {
                 throw new UploadService.StorageUnavailableException("object storage unavailable, retry later");
             }
         }
-        jdbc.update("UPDATE vod_upload_session SET status = 'ABORTED', cleanup_until = NULL, updated_at = ? "
-                + "WHERE id = ? AND tenant_id = ? AND status = 'OPEN'", Timestamp.from(Instant.now()), sessionId, tenantId);
+        jdbc.update(
+                "UPDATE vod_upload_session SET status = 'ABORTED', cleanup_until = NULL, updated_at = ? "
+                        + "WHERE id = ? AND tenant_id = ? AND status = 'OPEN'",
+                Timestamp.from(Instant.now()),
+                sessionId,
+                tenantId);
         lifecycle.abandonUpload(tenantId, session.assetId(), AssetLifecycle.REASON_UPLOAD_ABORTED);
         uploads.multipartEvent(session.multipart() ? "aborted" : "put_aborted");
         return aborted(session);
@@ -184,11 +202,12 @@ public class MultipartUploads {
     private boolean assembledInStorage(UploadService.Session session) {
         try {
             if (session.objectKey() == null
-                    || storage.head(UploadService.SOURCE_BUCKET, session.objectKey()).isEmpty()) return false;
+                    || storage.head(UploadService.SOURCE_BUCKET, session.objectKey())
+                            .isEmpty()) return false;
             if (session.uploadId() == null) return true;
             try {
                 storage.listParts(UploadService.SOURCE_BUCKET, session.objectKey(), session.uploadId());
-                return false;  // upload 还在，说明没组合完
+                return false; // upload 还在，说明没组合完
             } catch (ObjectStorage.NoSuchUploadException gone) {
                 return true;
             }
@@ -199,9 +218,11 @@ public class MultipartUploads {
     }
 
     private UploadService.Session visible(long tenantId, long sessionId) {
-        var rows = jdbc.query("SELECT " + UploadService.SESSION_COLUMNS
-                        + " FROM vod_upload_session WHERE id = ? AND tenant_id = ?",
-                UploadService.SESSION_ROW, sessionId, tenantId);
+        var rows = jdbc.query(
+                "SELECT " + UploadService.SESSION_COLUMNS + " FROM vod_upload_session WHERE id = ? AND tenant_id = ?",
+                UploadService.SESSION_ROW,
+                sessionId,
+                tenantId);
         if (rows.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         return rows.get(0);
     }
@@ -217,8 +238,11 @@ public class MultipartUploads {
     }
 
     private boolean jobExists(long assetId) {
-        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_job WHERE asset_id = ? AND profile = ?",
-                Integer.class, assetId, UploadService.PROFILE);
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM vod_transcode_job WHERE asset_id = ? AND profile = ?",
+                Integer.class,
+                assetId,
+                UploadService.PROFILE);
         return n != null && n > 0;
     }
 
@@ -253,7 +277,8 @@ public class MultipartUploads {
     }
 
     private static int partNumber(Object o) {
-        if (!(o instanceof Integer || o instanceof Long)) throw new IllegalArgumentException("part_number must be an integer");
+        if (!(o instanceof Integer || o instanceof Long))
+            throw new IllegalArgumentException("part_number must be an integer");
         long n = ((Number) o).longValue();
         if (n < 1 || n > UploadPolicy.MAX_PARTS) throw new IllegalArgumentException("part_number must be in 1..10000");
         return (int) n;

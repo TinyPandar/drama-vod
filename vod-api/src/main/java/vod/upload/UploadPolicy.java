@@ -1,28 +1,36 @@
 package vod.upload;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
-import vod.storage.ObjectHead;
-
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import vod.storage.ObjectHead;
 
 /** 上传会话时长与源对象校验规则，全部来自配置；默认值只是开发默认，不是容量承诺。 */
 @Component
 public class UploadPolicy {
     /** S3：除最后一块外每块不小于 5 MiB，单块不大于 5 GiB，最多 10000 块。 */
     public static final long MIN_PART_BYTES = 5L * 1024 * 1024;
+
     public static final long MAX_PART_BYTES = 5L * 1024 * 1024 * 1024;
     public static final int MAX_PARTS = 10_000;
     /** multipart 会话有效期的硬上限（7 天），配置不能超过。 */
     public static final int MAX_MULTIPART_TTL_SECONDS = 7 * 24 * 3600;
     /** 扩展名 → 创建 multipart 时写进对象的 Content-Type（客户端没声明时用）。 */
     private static final Map<String, String> TYPE_BY_EXT = Map.of(
-            "mp4", "video/mp4", "mov", "video/quicktime", "m4v", "video/x-m4v",
-            "mkv", "video/x-matroska", "webm", "video/webm");
+            "mp4",
+            "video/mp4",
+            "mov",
+            "video/quicktime",
+            "m4v",
+            "video/x-m4v",
+            "mkv",
+            "video/x-matroska",
+            "webm",
+            "video/webm");
 
     private final int sessionTtlSeconds;
     private final long maxObjectBytes;
@@ -38,8 +46,9 @@ public class UploadPolicy {
             @Value("${vod.upload.session-ttl-seconds:900}") int sessionTtlSeconds,
             @Value("${vod.upload.max-object-bytes:0}") long maxObjectBytes,
             @Value("${vod.upload.allowed-extensions:mp4,mov,m4v,mkv,webm}") String extensions,
-            @Value("${vod.upload.allowed-content-types:video/mp4,video/quicktime,video/x-m4v,video/x-matroska,video/webm,application/octet-stream,binary/octet-stream}")
-            String contentTypes,
+            @Value(
+                            "${vod.upload.allowed-content-types:video/mp4,video/quicktime,video/x-m4v,video/x-matroska,video/webm,application/octet-stream,binary/octet-stream}")
+                    String contentTypes,
             @Value("${vod.upload.part-size-bytes:8388608}") long partSizeBytes,
             @Value("${vod.upload.multipart-threshold-bytes:0}") long multipartThresholdBytes,
             @Value("${vod.upload.multipart-session-ttl-seconds:86400}") int multipartSessionTtlSeconds,
@@ -50,9 +59,11 @@ public class UploadPolicy {
             throw new IllegalStateException("vod.upload.part-size-bytes must be between 5 MiB and 5 GiB");
         }
         if (maxObjectBytes > 0 && (maxObjectBytes + partSizeBytes - 1) / partSizeBytes > MAX_PARTS) {
-            throw new IllegalStateException("vod.upload.max-object-bytes needs more than 10000 parts of part-size-bytes");
+            throw new IllegalStateException(
+                    "vod.upload.max-object-bytes needs more than 10000 parts of part-size-bytes");
         }
-        if (multipartThresholdBytes < 0) throw new IllegalStateException("vod.upload.multipart-threshold-bytes must be >= 0");
+        if (multipartThresholdBytes < 0)
+            throw new IllegalStateException("vod.upload.multipart-threshold-bytes must be >= 0");
         if (multipartSessionTtlSeconds <= 0 || multipartSessionTtlSeconds > MAX_MULTIPART_TTL_SECONDS) {
             throw new IllegalStateException("vod.upload.multipart-session-ttl-seconds must be in 1..604800");
         }

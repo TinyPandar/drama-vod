@@ -1,11 +1,11 @@
 package vod.media;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.Base64;
 import java.util.HexFormat;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * 与 api/main.py make_token 一致：json.dumps 默认分隔符，键顺序 u、a、exp，base64url 保留填充。

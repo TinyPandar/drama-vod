@@ -1,10 +1,9 @@
 package vod.key;
 
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Component;
-
 import java.util.HexFormat;
 import java.util.Optional;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
 
 /** 开发用：key_hex 明文存在 vod_content_key（V10）。不读旧 Demo 的 content_key，两套资产 id 会撞号。 */
 @Component

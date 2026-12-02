@@ -9,17 +9,16 @@ import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.sync.RedisCommands;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
-
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
 
 /**
  * Redis 版 {@link PlayCounter}。键：
@@ -47,10 +46,11 @@ public class RedisPlayCounter implements PlayCounter {
     private volatile long lastWarnAt;
 
     /** 默认值只是开发默认，不是基准或承诺。 */
-    public RedisPlayCounter(MeterRegistry registry,
-                            @Value("${vod.usage.play-counter.enabled:true}") boolean enabled,
-                            @Value("${vod.usage.play-counter.redis-url:}") String redisUrl,
-                            @Value("${vod.usage.play-counter.redis-timeout-ms:200}") long timeoutMs) {
+    public RedisPlayCounter(
+            MeterRegistry registry,
+            @Value("${vod.usage.play-counter.enabled:true}") boolean enabled,
+            @Value("${vod.usage.play-counter.redis-url:}") String redisUrl,
+            @Value("${vod.usage.play-counter.redis-timeout-ms:200}") long timeoutMs) {
         this.registry = registry;
         this.redisUrl = redisUrl == null ? "" : redisUrl.trim();
         this.enabled = enabled && !this.redisUrl.isEmpty();
@@ -117,7 +117,8 @@ public class RedisPlayCounter implements PlayCounter {
         List<String> keys = new ArrayList<>();
         ScanCursor cursor = ScanCursor.INITIAL;
         do {
-            KeyScanCursor<String> page = redis.scan(cursor, ScanArgs.Builder.matches(pattern).limit(200));
+            KeyScanCursor<String> page =
+                    redis.scan(cursor, ScanArgs.Builder.matches(pattern).limit(200));
             keys.addAll(page.getKeys());
             cursor = page;
         } while (!cursor.isFinished());
@@ -130,7 +131,9 @@ public class RedisPlayCounter implements PlayCounter {
         closeQuietly();
         if (now - lastWarnAt > 60_000) {
             lastWarnAt = now;
-            log.warn("redis play counter unavailable, writing play_requests to MySQL directly: {}", e.getClass().getSimpleName());
+            log.warn(
+                    "redis play counter unavailable, writing play_requests to MySQL directly: {}",
+                    e.getClass().getSimpleName());
         }
     }
 

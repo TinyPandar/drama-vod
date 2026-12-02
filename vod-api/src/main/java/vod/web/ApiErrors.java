@@ -1,19 +1,18 @@
 package vod.web;
 
+import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import vod.admin.AdminAuthService;
+import vod.admin.TenantAdminService;
 import vod.auth.TenantPrincipal;
+import vod.job.JobService;
+import vod.media.PlaybackService;
+import vod.quota.QuotaService;
 import vod.tenant.TenantGuard;
 import vod.upload.UploadService;
 import vod.usage.UsageService;
-import vod.job.JobService;
-import vod.media.PlaybackService;
-import vod.admin.AdminAuthService;
-import vod.admin.TenantAdminService;
-import vod.quota.QuotaService;
-
-import java.util.Map;
 
 @RestControllerAdvice
 public class ApiErrors {

@@ -1,18 +1,17 @@
 package vod.media;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Service;
-import vod.security.SecretGuard;
-import vod.tenant.TenantGuard;
-import vod.usage.UsageService;
-
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import vod.security.SecretGuard;
+import vod.tenant.TenantGuard;
+import vod.usage.UsageService;
 
 /**
  * GET .../playback 和 POST .../playback-token 共用：租户可见性、只给 READY 签地址、按 hls_prefix 选签名路径、记一次播放用量。
@@ -33,10 +32,14 @@ public class PlaybackService {
     private final long tokenTtlMaxSeconds;
 
     /** TTL 都是配置项，默认值只是开发默认，不是基准或承诺。 */
-    public PlaybackService(JdbcTemplate jdbc, UsageService usage, SecretGuard secrets, PosterUrls posters,
-                           @Value("${vod.play-ttl-seconds:600}") long urlTtlSeconds,
-                           @Value("${vod.playback.token-ttl-seconds:600}") long tokenTtlSeconds,
-                           @Value("${vod.playback.token-ttl-max-seconds:3600}") long tokenTtlMaxSeconds) {
+    public PlaybackService(
+            JdbcTemplate jdbc,
+            UsageService usage,
+            SecretGuard secrets,
+            PosterUrls posters,
+            @Value("${vod.play-ttl-seconds:600}") long urlTtlSeconds,
+            @Value("${vod.playback.token-ttl-seconds:600}") long tokenTtlSeconds,
+            @Value("${vod.playback.token-ttl-max-seconds:3600}") long tokenTtlMaxSeconds) {
         if (urlTtlSeconds <= 0 || tokenTtlSeconds <= 0 || tokenTtlMaxSeconds <= 0) {
             throw new IllegalStateException("playback TTLs must be > 0");
         }
@@ -54,15 +57,22 @@ public class PlaybackService {
 
     /** 不存在或别的租户：404（不可见）；非 READY：409。 */
     public ReadyAsset readyAsset(long tenantId, long assetId) {
-        var rows = jdbc.query("SELECT id, tenant_id, status, encrypted, hls_prefix, poster_key FROM vod_media_asset WHERE id = ?",
-                (rs, n) -> Map.entry(rs.getString("status"),
-                        new ReadyAsset(rs.getLong("id"), rs.getLong("tenant_id"), rs.getInt("encrypted") == 1,
-                                rs.getString("hls_prefix"), rs.getString("poster_key"))),
+        var rows = jdbc.query(
+                "SELECT id, tenant_id, status, encrypted, hls_prefix, poster_key FROM vod_media_asset WHERE id = ?",
+                (rs, n) -> Map.entry(
+                        rs.getString("status"),
+                        new ReadyAsset(
+                                rs.getLong("id"),
+                                rs.getLong("tenant_id"),
+                                rs.getInt("encrypted") == 1,
+                                rs.getString("hls_prefix"),
+                                rs.getString("poster_key"))),
                 assetId);
         if (rows.isEmpty()) throw new TenantGuard.ResourceNotVisibleException();
         TenantGuard.requireVisible(tenantId, rows.get(0).getValue().tenantId());
         // 路线 B：已删除的资产对租户不可见（404），不是「还没就绪」（409）。
-        if (vod.asset.AssetLifecycle.DELETED.equals(rows.get(0).getKey())) throw new TenantGuard.ResourceNotVisibleException();
+        if (vod.asset.AssetLifecycle.DELETED.equals(rows.get(0).getKey()))
+            throw new TenantGuard.ResourceNotVisibleException();
         if (!"READY".equals(rows.get(0).getKey())) throw new NotReady();
         return rows.get(0).getValue();
     }
@@ -106,12 +116,13 @@ public class PlaybackService {
      */
     public Map<String, Object> issueToken(long tenantId, long assetId, Long ttlSeconds, String viewerId) {
         if (ttlSeconds != null && ttlSeconds <= 0) throw new IllegalArgumentException("ttl_seconds must be positive");
-        if (!CorePlayToken.validViewerId(viewerId)) throw new IllegalArgumentException("viewer_id must match [A-Za-z0-9_.:-]{1,64}");
+        if (!CorePlayToken.validViewerId(viewerId))
+            throw new IllegalArgumentException("viewer_id must match [A-Za-z0-9_.:-]{1,64}");
         ReadyAsset asset = readyAsset(tenantId, assetId);
         long ttl = ttlSeconds == null ? tokenTtlSeconds : Math.min(ttlSeconds, tokenTtlMaxSeconds);
         long exp = Instant.now().getEpochSecond() + ttl;
-        String token = CorePlayToken.issue(new CorePlayToken.Claims(tenantId, assetId, exp, viewerId),
-                secrets.playTokenSecret());
+        String token = CorePlayToken.issue(
+                new CorePlayToken.Claims(tenantId, assetId, exp, viewerId), secrets.playTokenSecret());
         usage.addPlay(tenantId);
         var out = new LinkedHashMap<String, Object>();
         out.put("asset_id", assetId);

@@ -2,15 +2,14 @@ package vod.admin;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * 管理端 token（Phase 5）：版本前缀 + 标准 HS256 JWT。
@@ -29,7 +28,8 @@ public final class AdminJwt {
     static final String ISSUER = "vod-api";
     static final String AUDIENCE = "vod-admin";
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String HEADER = b64("{\"alg\":\"HS256\",\"typ\":\"JWT\",\"kid\":\"v1\"}".getBytes(StandardCharsets.UTF_8));
+    private static final String HEADER =
+            b64("{\"alg\":\"HS256\",\"typ\":\"JWT\",\"kid\":\"v1\"}".getBytes(StandardCharsets.UTF_8));
 
     private AdminJwt() {}
 

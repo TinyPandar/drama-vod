@@ -1,15 +1,14 @@
 package vod.quota;
 
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.time.Duration;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.util.List;
 
 /**
  * Phase 5 转码配额：同时未结束的任务数、每日新建/重转/重试次数。超额统一 429（契约写死），
@@ -26,15 +25,17 @@ public class QuotaService {
     private final int defaultMaxDaily;
 
     /** 默认 0 = 不限制；只是开发默认，不是容量承诺。 */
-    public QuotaService(JdbcTemplate jdbc,
-                        @Value("${vod.quota.default-max-concurrent-jobs:0}") int defaultMaxConcurrent,
-                        @Value("${vod.quota.default-max-daily-transcodes:0}") int defaultMaxDaily) {
+    public QuotaService(
+            JdbcTemplate jdbc,
+            @Value("${vod.quota.default-max-concurrent-jobs:0}") int defaultMaxConcurrent,
+            @Value("${vod.quota.default-max-daily-transcodes:0}") int defaultMaxDaily) {
         this.jdbc = jdbc;
         this.defaultMaxConcurrent = defaultMaxConcurrent;
         this.defaultMaxDaily = defaultMaxDaily;
     }
 
-    public record Limits(Long storageQuotaBytes, long storageUsedBytes, int maxConcurrentJobs, int maxDailyTranscodes) {}
+    public record Limits(
+            Long storageQuotaBytes, long storageUsedBytes, int maxConcurrentJobs, int maxDailyTranscodes) {}
 
     /** 锁租户行并返回生效的上限；租户行不存在（只有旧测试数据会这样）返回 null，调用方不做配额判断。 */
     @Transactional(propagation = Propagation.MANDATORY)
@@ -70,26 +71,36 @@ public class QuotaService {
         }
         if (limits.maxDailyTranscodes() > 0 && transcodesToday(tenantId) >= limits.maxDailyTranscodes()) {
             LocalDateTime now = LocalDateTime.now();
-            long untilMidnight = Duration.between(now, LocalDate.now().plusDays(1).atStartOfDay()).toSeconds();
+            long untilMidnight = Duration.between(
+                            now, LocalDate.now().plusDays(1).atStartOfDay())
+                    .toSeconds();
             throw new TranscodeQuotaException("daily_transcodes", Math.max(1, untilMidnight));
         }
     }
 
     public int activeJobs(long tenantId) {
-        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_job WHERE tenant_id = ? "
-                + "AND status IN ('PENDING','RETRYING','RUNNING')", Integer.class, tenantId);
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM vod_transcode_job WHERE tenant_id = ? "
+                        + "AND status IN ('PENDING','RETRYING','RUNNING')",
+                Integer.class,
+                tenantId);
         return n == null ? 0 : n;
     }
 
     public int runningJobs(long tenantId) {
-        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM vod_transcode_job WHERE tenant_id = ? AND status = 'RUNNING'",
-                Integer.class, tenantId);
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM vod_transcode_job WHERE tenant_id = ? AND status = 'RUNNING'",
+                Integer.class,
+                tenantId);
         return n == null ? 0 : n;
     }
 
     public int transcodesToday(long tenantId) {
-        List<Integer> rows = jdbc.queryForList("SELECT transcode_jobs FROM vod_usage_daily WHERE tenant_id = ? AND usage_day = ?",
-                Integer.class, tenantId, LocalDate.now().toString());
+        List<Integer> rows = jdbc.queryForList(
+                "SELECT transcode_jobs FROM vod_usage_daily WHERE tenant_id = ? AND usage_day = ?",
+                Integer.class,
+                tenantId,
+                LocalDate.now().toString());
         return rows.isEmpty() || rows.get(0) == null ? 0 : rows.get(0);
     }
 
