@@ -44,7 +44,9 @@ def main():
     for pkg in sorted(root.findall("package"), key=lambda p: p.get("name")):
         c = counters(pkg)
         line, branch = c.get("LINE", (0, 0)), c.get("BRANCH", (0, 0))
-        lines.append(f"  {pkg.get('name'):<16} 行 {pct(*line)} ({line[0]}/{line[1]})  分支 {pct(*branch)} ({branch[0]}/{branch[1]})")
+        lines.append(
+            f"  {pkg.get('name'):<16} 行 {pct(*line)} ({line[0]}/{line[1]})  分支 {pct(*branch)} ({branch[0]}/{branch[1]})"
+        )
     text = "\n".join(lines)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

@@ -4,17 +4,30 @@ key 落在当期前缀、成功事务 SQL；本机有 ffmpeg 时再用真实 ffm
 
 复用 test_worker_reliability.py 的假数据库 / 假对象存储。
 """
+
 import os, shutil, subprocess, sys, tempfile, threading, unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
-from test_worker_reliability import (JOB_ROW, FakeConn, FakeCursor, FakeS3, fake_hls, fencing,  # noqa: E402
-                                     metric_value, patched, rp, worker, write)
+from test_worker_reliability import (
+    JOB_ROW,
+    FakeConn,
+    FakeCursor,
+    FakeS3,
+    fake_hls,
+    fencing,  # noqa: E402
+    metric_value,
+    patched,
+    rp,
+    worker,
+    write,
+)
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64 + b"\xff\xd9"
 
 
 def fake_run(poster=JPEG, fail=None):
     """HLS 命令走 fake_hls；封面命令写一张假 JPEG（或抛 fail）。"""
+
     def run(cmd, timeout=None, stop=None, fail_code=None):
         if "-hls_segment_filename" in cmd:
             return fake_hls(cmd)
@@ -23,6 +36,7 @@ def fake_run(poster=JPEG, fail=None):
         with open(cmd[-1], "wb") as f:
             f.write(poster)
         return ""
+
     return run
 
 
@@ -39,12 +53,22 @@ class PosterProcessTest(unittest.TestCase):
             self.commits.append((a, k))
             return True
 
-        names = dict(db=lambda: conn, claim=lambda *a: True, mark_transcoding=lambda *a: 1,
-                     renew_lease=lambda *a: True, download_source=lambda b, k, d: write(d),
-                     probe=lambda path, stop=None: (720, 1280, 8000, False), run=fake_run(),
-                     verify_hls=lambda *a: True, s3c=self.s3, commit_success=commit_success,
-                     record_failure=lambda *a, **k: 1, apply_failure=lambda *a: True, HEARTBEAT_SEC=3600,
-                     r=type("R", (), {"delete": staticmethod(lambda *a: None)})())
+        names = dict(
+            db=lambda: conn,
+            claim=lambda *a: True,
+            mark_transcoding=lambda *a: 1,
+            renew_lease=lambda *a: True,
+            download_source=lambda b, k, d: write(d),
+            probe=lambda path, stop=None: (720, 1280, 8000, False),
+            run=fake_run(),
+            verify_hls=lambda *a: True,
+            s3c=self.s3,
+            commit_success=commit_success,
+            record_failure=lambda *a, **k: 1,
+            apply_failure=lambda *a: True,
+            HEARTBEAT_SEC=3600,
+            r=type("R", (), {"delete": staticmethod(lambda *a: None)})(),
+        )
         names.update(extra)
         with patched(**names):
             return worker.process(job_id, "trace", origin)
@@ -56,7 +80,7 @@ class PosterProcessTest(unittest.TestCase):
         self.assertIn(prefix + "poster.jpg", self.s3.uploaded)
         self.assertEqual(self.s3.uploaded[-1], prefix + "master.m3u8")  # master 仍最后
         self.assertTrue(all(k.startswith(prefix) for k in self.s3.uploaded))
-        (args, kwargs), = self.commits
+        ((args, kwargs),) = self.commits
         self.assertEqual(args[4], prefix)
         self.assertEqual(kwargs["poster_key"], prefix + "poster.jpg")  # 落在当期前缀，不是 assets/v1/7/poster.jpg
         self.assertEqual(self.s3.objects[prefix + "poster.jpg"], len(JPEG))
@@ -75,13 +99,15 @@ class PosterProcessTest(unittest.TestCase):
         self.assertEqual(self.commits, [])
 
     def test_extract_failure_still_succeeds_without_poster(self):
-        for name, run in (("ffmpeg error", fake_run(fail=rp.JobError(rp.OUTPUT_INVALID, "no frame"))),
-                          ("timeout", fake_run(fail=rp.JobError(rp.TIMEOUT, "slow"))),
-                          ("empty file", fake_run(poster=b""))):
+        for name, run in (
+            ("ffmpeg error", fake_run(fail=rp.JobError(rp.OUTPUT_INVALID, "no frame"))),
+            ("timeout", fake_run(fail=rp.JobError(rp.TIMEOUT, "slow"))),
+            ("empty file", fake_run(poster=b"")),
+        ):
             self.setUp()
             res = self.run_process(204, run=run)
             self.assertEqual(res, "ok", name)
-            (args, kwargs), = self.commits
+            ((args, kwargs),) = self.commits
             self.assertIsNone(kwargs["poster_key"], name)
             self.assertFalse(any(k.endswith("poster.jpg") or "poster" in k for k in self.s3.uploaded), name)
 
@@ -98,8 +124,12 @@ class PosterProcessTest(unittest.TestCase):
 
     def test_legacy_has_no_poster(self):
         calls = []
-        res = self.run_process(207, origin="legacy", row=dict(JOB_ROW, episode_id=9),
-                               extract_poster=lambda *a, **k: calls.append(a) or True)
+        res = self.run_process(
+            207,
+            origin="legacy",
+            row=dict(JOB_ROW, episode_id=9),
+            extract_poster=lambda *a, **k: calls.append(a) or True,
+        )
         self.assertEqual(res, "ok")
         self.assertEqual(calls, [])
         self.assertNotIn("poster_key", self.commits[0][1])
@@ -132,7 +162,7 @@ class PosterSqlTest(unittest.TestCase):
 class PosterPositionTest(unittest.TestCase):
     def test_position(self):
         self.assertEqual(worker.poster_position(8000, 1.0), 1.0)
-        self.assertEqual(worker.poster_position(600, 1.0), 0.3)   # 比片长短：取中间
+        self.assertEqual(worker.poster_position(600, 1.0), 0.3)  # 比片长短：取中间
         self.assertEqual(worker.poster_position(1000, 1.0), 0.5)  # 正好等于片长也取中间
         self.assertEqual(worker.poster_position(0, 1.0), 0.0)
         self.assertEqual(worker.poster_position(None, 1.0), 0.0)
@@ -161,28 +191,78 @@ class RealFfmpegPosterTest(unittest.TestCase):
         return path
 
     def test_extracts_jpeg_from_real_video(self):
-        src = self.make("v.mp4", ["-f", "lavfi", "-i", "testsrc=size=720x1280:rate=25:duration=3",
-                                  "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        src = self.make(
+            "v.mp4",
+            ["-f", "lavfi", "-i", "testsrc=size=720x1280:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p"],
+        )
         self.assertTrue(worker.extract_poster(src, self.out, 3000, self.dir))
         with open(os.path.join(self.out, "poster.jpg"), "rb") as f:
             data = f.read()
         self.assertTrue(data.startswith(b"\xff\xd8") and len(data) > 1000)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "poster.tmp.jpg")))
-        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0",
-                                os.path.join(self.out, "poster.jpg")], capture_output=True, text=True, check=True)
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0",
+                os.path.join(self.out, "poster.jpg"),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         self.assertEqual(probe.stdout.strip(), "720,1280")
 
     def test_short_clip_uses_middle_frame(self):
-        src = self.make("short.mp4", ["-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=0.4",
-                                      "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        src = self.make(
+            "short.mp4",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=25:duration=0.4",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+        )
         self.assertTrue(worker.extract_poster(src, self.out, 400, self.dir))
 
     def test_wide_source_is_scaled_down(self):
-        src = self.make("wide.mp4", ["-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=25:duration=2",
-                                     "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        src = self.make(
+            "wide.mp4",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=1920x1080:rate=25:duration=2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+        )
         self.assertTrue(worker.extract_poster(src, self.out, 2000, self.dir))
-        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0",
-                                os.path.join(self.out, "poster.jpg")], capture_output=True, text=True, check=True)
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0",
+                os.path.join(self.out, "poster.jpg"),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         self.assertEqual(probe.stdout.strip(), "1280,720")
 
     def test_audio_only_or_garbage_returns_false(self):
@@ -197,8 +277,10 @@ class RealFfmpegPosterTest(unittest.TestCase):
     def test_stop_event_raises_fence_lost(self):
         stop = threading.Event()
         stop.set()
-        src = self.make("v2.mp4", ["-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=1",
-                                   "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        src = self.make(
+            "v2.mp4",
+            ["-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"],
+        )
         with patched(run=lambda *a, **k: (_ for _ in ()).throw(rp.FenceLost("lost"))):
             with self.assertRaises(rp.FenceLost):
                 worker.extract_poster(src, self.out, 1000, self.dir, stop)

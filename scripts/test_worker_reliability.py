@@ -4,6 +4,7 @@
 process() 的数据库/对象存储依赖都换成假的；SQL 本身在 scripts/test_fencing_mysql.py 里用真实 MySQL 核对。
 需要 Python 3.10+（worker/common.py 用了 `str | None`）；缺 worker/requirements.txt 里的包时用空壳模块代替。
 """
+
 import os, sys, threading, time, types, unittest
 
 if sys.version_info < (3, 10):
@@ -13,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "worker"))
 
 def _stub_missing_deps():
     """只在没装依赖时塞空壳，装了就用真的。worker 模块导入时只会创建客户端，不会连网络。"""
+
     def need(name):
         try:
             __import__(name)
@@ -32,6 +34,7 @@ def _stub_missing_deps():
     if need("redis"):
         sys.modules["redis"] = types.SimpleNamespace(Redis=types.SimpleNamespace(from_url=lambda *a, **k: None))
     if need("prometheus_client"):
+
         class Metric:
             def __init__(self, *a, **k):
                 self.value = 0
@@ -52,7 +55,8 @@ def _stub_missing_deps():
                 self.value = time.time()
 
         sys.modules["prometheus_client"] = types.SimpleNamespace(
-            Counter=Metric, Gauge=Metric, Histogram=Metric, start_http_server=lambda *a: None)
+            Counter=Metric, Gauge=Metric, Histogram=Metric, start_http_server=lambda *a: None
+        )
 
 
 _stub_missing_deps()
@@ -143,6 +147,7 @@ class ClaimSqlTest(unittest.TestCase):
 
     def test_process_has_no_steal_path(self):
         import inspect
+
         self.assertNotIn("steal", inspect.signature(worker.process).parameters)
         self.assertNotIn("steal", inspect.signature(fencing.claim).parameters)
 
@@ -167,9 +172,18 @@ class ClaimSqlTest(unittest.TestCase):
             worker.finish(ch, types.SimpleNamespace(delivery_tag=6), {"job_id": 1}, "dlq")
             worker.finish(ch, types.SimpleNamespace(delivery_tag=7), {"job_id": 1}, "drop")
             worker.finish(ch, types.SimpleNamespace(delivery_tag=8), {"job_id": 1}, ("retry", 1234))
-        self.assertEqual(sent, [(worker.Q_RETRY, worker.REQUEUE_DELAY_MS), ("ack", 5),
-                                (worker.Q_DLQ, None), ("ack", 6), ("ack", 7),
-                                (worker.Q_RETRY, 1234), ("ack", 8)])
+        self.assertEqual(
+            sent,
+            [
+                (worker.Q_RETRY, worker.REQUEUE_DELAY_MS),
+                ("ack", 5),
+                (worker.Q_DLQ, None),
+                ("ack", 6),
+                ("ack", 7),
+                (worker.Q_RETRY, 1234),
+                ("ack", 8),
+            ],
+        )
 
 
 class FencingSqlTest(unittest.TestCase):
@@ -195,7 +209,7 @@ class FencingSqlTest(unittest.TestCase):
         sqls = [sql for sql, _ in c.calls]
         ready = next(i for i, q in enumerate(sqls) if "UPDATE vod_media_asset SET status='READY'" in q)
         self.assertEqual(c.calls[ready][1][0], "assets/v1/7/3-5/")
-        active = [(q, p) for q, p in c.calls[ready + 1:] if "vod_output_prefix" in q]
+        active = [(q, p) for q, p in c.calls[ready + 1 :] if "vod_output_prefix" in q]
         self.assertIn("SET status='ACTIVE'", active[0][0])
         self.assertEqual(active[0][1], ("assets/v1/7/3-5/",))
         self.assertIn("SET status='GARBAGE'", active[1][0])
@@ -208,8 +222,11 @@ class FencingSqlTest(unittest.TestCase):
 
     def test_legacy_success_keeps_frozen_writes(self):
         c = FakeCursor(affected=1)
-        self.assertTrue(fencing.commit_success(c, "legacy", 3, 5, 7, "assets/7/", 1000, 720, 1280,
-                                               [("720p", 720, 1280, 2500)], episode_id=9))
+        self.assertTrue(
+            fencing.commit_success(
+                c, "legacy", 3, 5, 7, "assets/7/", 1000, 720, 1280, [("720p", 720, 1280, 2500)], episode_id=9
+            )
+        )
         sqls = [s for s, _ in c.calls]
         self.assertIn("UPDATE transcode_job SET status='SUCCEEDED'", sqls[0])
         self.assertNotIn("error_code", sqls[0])
@@ -290,8 +307,15 @@ class patched:
             setattr(worker, k, v)
 
 
-JOB_ROW = {"attempts": 1, "max_attempts": 3, "claim_version": 2, "id": 7, "source_bucket": "vod-source",
-           "source_key": "raw/t1/7/source.mp4", "encrypted": 0}
+JOB_ROW = {
+    "attempts": 1,
+    "max_attempts": 3,
+    "claim_version": 2,
+    "id": 7,
+    "source_bucket": "vod-source",
+    "source_key": "raw/t1/7/source.mp4",
+    "encrypted": 0,
+}
 
 
 def write(path, text="x"):
@@ -331,12 +355,22 @@ class ProcessHarness(unittest.TestCase):
             calls["apply_failure"].append(a)
             return True
 
-        names = dict(db=lambda: conn, claim=lambda *a: True, mark_transcoding=lambda *a: 1,
-                     renew_lease=renew, download_source=lambda b, k, d: write(d),
-                     probe=lambda path, stop=None: (720, 1280, 8000, False), run=fake_hls,
-                     verify_hls=lambda *a: True, s3c=self.s3, commit_success=commit_success,
-                     record_failure=record_failure, apply_failure=apply_failure, HEARTBEAT_SEC=3600,
-                     r=types.SimpleNamespace(delete=lambda *a: None))
+        names = dict(
+            db=lambda: conn,
+            claim=lambda *a: True,
+            mark_transcoding=lambda *a: 1,
+            renew_lease=renew,
+            download_source=lambda b, k, d: write(d),
+            probe=lambda path, stop=None: (720, 1280, 8000, False),
+            run=fake_hls,
+            verify_hls=lambda *a: True,
+            s3c=self.s3,
+            commit_success=commit_success,
+            record_failure=record_failure,
+            apply_failure=apply_failure,
+            HEARTBEAT_SEC=3600,
+            r=types.SimpleNamespace(delete=lambda *a: None),
+        )
         names.update(extra)
         with patched(**names):
             self.cursor = cur
@@ -365,9 +399,11 @@ class ProcessTest(ProcessHarness):
         self.assertEqual(params, (7, 111, 2, "assets/v1/7/111-2/"))
 
     def test_remote_missing_or_wrong_size_does_not_commit(self):
-        for name, mutate in (("missing", lambda o: {k: v for k, v in o.items() if not k.endswith("seg_00000.ts")}),
-                             ("size", lambda o: {k: (v + 1 if k.endswith("index.m3u8") else v) for k, v in o.items()}),
-                             ("extra", lambda o: {**o, "assets/v1/7/112-2/stray.ts": 1})):
+        for name, mutate in (
+            ("missing", lambda o: {k: v for k, v in o.items() if not k.endswith("seg_00000.ts")}),
+            ("size", lambda o: {k: (v + 1 if k.endswith("index.m3u8") else v) for k, v in o.items()}),
+            ("extra", lambda o: {**o, "assets/v1/7/112-2/stray.ts": 1}),
+        ):
             self.setUp()
             self.s3 = FakeS3(mutate)
             res, conn = self.run_process(112)
@@ -404,15 +440,26 @@ class ProcessTest(ProcessHarness):
             key_row = {"key_hex": "00" * 16, "iv_hex": "11" * 16}
             cur = FakeCursor(rows=[row, key_row])
             conn = FakeConn(cur)
-            with patched(db=lambda: conn, claim=lambda *a: True, mark_transcoding=lambda *a: 1,
-                         renew_lease=lambda *a: True, download_source=lambda b, k, d: write(d),
-                         probe=lambda path, stop=None: (720, 1280, 8000, False), run=capture,
-                         verify_hls=lambda *a: True, s3c=self.s3, commit_success=lambda *a, **k: True,
-                         HEARTBEAT_SEC=3600, r=types.SimpleNamespace(delete=lambda *a: None)):
+            with patched(
+                db=lambda: conn,
+                claim=lambda *a: True,
+                mark_transcoding=lambda *a: 1,
+                renew_lease=lambda *a: True,
+                download_source=lambda b, k, d: write(d),
+                probe=lambda path, stop=None: (720, 1280, 8000, False),
+                run=capture,
+                verify_hls=lambda *a: True,
+                s3c=self.s3,
+                commit_success=lambda *a, **k: True,
+                HEARTBEAT_SEC=3600,
+                r=types.SimpleNamespace(delete=lambda *a: None),
+            ):
                 self.assertEqual(worker.process(115, "t", origin), "ok", origin)
             key_sql = [sql for sql, _ in cur.calls if "key_hex" in sql]
-            self.assertTrue(key_sql and all(table + "(" in sql or "FROM " + table + " " in sql for sql in key_sql),
-                            (origin, key_sql))
+            self.assertTrue(
+                key_sql and all(table + "(" in sql or "FROM " + table + " " in sql for sql in key_sql),
+                (origin, key_sql),
+            )
             self.assertEqual(seen["keyinfo"][0], uri, origin)
             self.assertEqual(seen["keyinfo"][2], "11" * 16)
 
@@ -444,8 +491,9 @@ class ProcessTest(ProcessHarness):
         # 取消把任务改成 CANCELLED 并 +1 版本：心跳续租失败 -> 杀掉 ffmpeg -> 不写 READY、不进 retry/DLQ
         before = metric_value(worker.LEASE_LOST)
         t0 = time.time()
-        res, _ = self.run_process(105, renew=lambda *a: False, HEARTBEAT_SEC=0.2,
-                                  run=worker.run, build_ffmpeg=lambda *a: ["sleep", "30"])
+        res, _ = self.run_process(
+            105, renew=lambda *a: False, HEARTBEAT_SEC=0.2, run=worker.run, build_ffmpeg=lambda *a: ["sleep", "30"]
+        )
         self.assertEqual(res, "drop")
         self.assertLess(time.time() - t0, 10)
         self.assertEqual(self.s3.uploaded, [])
@@ -456,6 +504,7 @@ class ProcessTest(ProcessHarness):
     def test_non_retryable_core_error_fails_on_first_attempt(self):
         def no_video(path, stop=None):
             raise rp.JobError(rp.NO_VIDEO_STREAM, "no video stream")
+
         res, _ = self.run_process(106, probe=no_video)
         self.assertEqual(res, "dlq")
         self.assertEqual(self.calls["record_failure"], [(True, rp.NO_VIDEO_STREAM, None)])
@@ -463,6 +512,7 @@ class ProcessTest(ProcessHarness):
     def test_retryable_error_backs_off_with_jitter(self):
         def storage_down(b, k, d):
             raise OSError("connection refused")
+
         res, _ = self.run_process(107, download_source=storage_down, RETRY_BASE_MS=10_000, RETRY_JITTER=0.5)
         self.assertEqual(res[0], "retry")
         self.assertTrue(5_000 <= res[1] <= 10_000, res)
@@ -472,6 +522,7 @@ class ProcessTest(ProcessHarness):
     def test_last_retryable_attempt_goes_to_dlq(self):
         def storage_down(b, k, d):
             raise OSError("connection refused")
+
         res, _ = self.run_process(108, download_source=storage_down, row=dict(JOB_ROW, attempts=3))
         self.assertEqual(res, "dlq")
         self.assertEqual(self.calls["record_failure"], [(True, rp.IO_ERROR, None)])
@@ -479,12 +530,14 @@ class ProcessTest(ProcessHarness):
     def test_failure_with_lost_fence_is_dropped(self):
         def storage_down(b, k, d):
             raise OSError("connection refused")
+
         res, _ = self.run_process(109, download_source=storage_down, apply_failure=lambda *a: False)
         self.assertEqual(res, "drop")
 
     def test_legacy_non_retryable_still_retries(self):
         def no_video(path, stop=None):
             raise rp.JobError(rp.NO_VIDEO_STREAM, "no video stream")
+
         row = dict(JOB_ROW, episode_id=9)
         res, _ = self.run_process(110, origin="legacy", probe=no_video, row=row)
         self.assertEqual(res[0], "retry")
@@ -495,8 +548,10 @@ class TranscodingLockOrderTest(unittest.TestCase):
     """Phase 3 遗留：TRANSCODING 显式事务，先 FOR UPDATE 锁任务行，再改资产（与取消事务同序）。"""
 
     def test_locks_job_row_before_asset(self):
-        for origin, job, asset in (("core", "vod_transcode_job", "vod_media_asset"),
-                                   ("legacy", "transcode_job", "video_asset")):
+        for origin, job, asset in (
+            ("core", "vod_transcode_job", "vod_media_asset"),
+            ("legacy", "transcode_job", "video_asset"),
+        ):
             cur = FakeCursor(rows=[{"claim_version": 5, "status": "RUNNING"}])
             conn = FakeConn(cur)
             self.assertEqual(fencing.mark_transcoding(conn, cur, origin, 7, 3, 5), 1)
@@ -553,8 +608,12 @@ class RunTest(unittest.TestCase):
         except ImportError:
             self.skipTest("prometheus_client not installed")
         text = generate_latest().decode()
-        for name in ("vod_worker_heartbeat_timestamp_seconds", "vod_worker_lease_lost_total",
-                     "vod_worker_drop_fenced_total", "vod_transcode_inflight"):
+        for name in (
+            "vod_worker_heartbeat_timestamp_seconds",
+            "vod_worker_lease_lost_total",
+            "vod_worker_drop_fenced_total",
+            "vod_transcode_inflight",
+        ):
             self.assertIn(name, text)
 
     def test_heartbeat_config_is_clamped_below_lease(self):
@@ -595,6 +654,7 @@ class GracefulShutdownTest(ProcessHarness):
         def fake(c, origin, job_id, version):
             self.released.append((origin, job_id, version))
             return ok
+
         return fake
 
     def test_request_stop_sets_deadline_once(self):
@@ -610,8 +670,9 @@ class GracefulShutdownTest(ProcessHarness):
         self.stop(0)
         before = metric_value(worker.RELEASED)
         t0 = time.time()
-        res, conn = self.run_process(201, run=worker.run, build_ffmpeg=lambda *a: ["sleep", "30"],
-                                     release_lease=self.release())
+        res, conn = self.run_process(
+            201, run=worker.run, build_ffmpeg=lambda *a: ["sleep", "30"], release_lease=self.release()
+        )
         self.assertEqual(res, "release")
         self.assertLess(time.time() - t0, 10, "不等 ffmpeg 跑完")
         self.assertEqual(self.released, [("core", 201, 2)], "带着自己的 claim_version 放弃")
@@ -625,6 +686,7 @@ class GracefulShutdownTest(ProcessHarness):
             worker._stop_deadline[0] = time.monotonic() - 1  # ffmpeg 刚跑完时宽限期到点：上传前的围栏复核会停下
             time.sleep(worker.POLL_SEC * 3)
             return fake_hls(*a, **k)
+
         worker.STOPPING.set()
         worker._stop_deadline[0] = time.monotonic() + 3600
         res, _ = self.run_process(202, run=expire_then_upload, release_lease=self.release())
@@ -641,8 +703,9 @@ class GracefulShutdownTest(ProcessHarness):
 
     def test_release_fails_when_fence_already_lost(self):
         self.stop(0)
-        res, _ = self.run_process(204, run=worker.run, build_ffmpeg=lambda *a: ["sleep", "30"],
-                                  release_lease=self.release(ok=False))
+        res, _ = self.run_process(
+            204, run=worker.run, build_ffmpeg=lambda *a: ["sleep", "30"], release_lease=self.release(ok=False)
+        )
         self.assertEqual(res, "drop")
 
     def test_finish_release_requeues_and_stops_when_idle(self):
@@ -682,8 +745,11 @@ class FfmpegThreadsTest(unittest.TestCase):
         self.assertNotIn("-threads", cmd)
         self.assertNotIn("-filter_complex_threads", cmd)
         self.assertEqual(cmd[:6], ["ffmpeg", "-y", "-v", "error", "-i", "s"])
-        self.assertEqual(worker.FFMPEG_THREADS == 0, "-threads" not in worker.build_ffmpeg(
-            "s", "o", self.LADDER, True, None, True), "环境变量没设时与原命令一致")
+        self.assertEqual(
+            worker.FFMPEG_THREADS == 0,
+            "-threads" not in worker.build_ffmpeg("s", "o", self.LADDER, True, None, True),
+            "环境变量没设时与原命令一致",
+        )
 
     def test_threads_limit_decode_filter_and_encoders(self):
         cmd = worker.build_ffmpeg("s", "o", self.LADDER, True, None, True, threads=2)

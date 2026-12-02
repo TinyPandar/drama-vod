@@ -12,6 +12,7 @@
 结束时按默认配置恢复成 1 个 worker（--no-restore 跳过）。数据库口令从环境变量 MYSQL_PASSWORD 或 .env 读，不打印。
 超时都是脚本参数；只报告真实跑出的结果，不做性能结论。
 """
+
 import argparse, json, os, pathlib, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -34,9 +35,11 @@ KEY = os.environ.get("VOD_API_KEY") or dotenv("VOD_DEV_API_KEY") or "dev-demo-ke
 
 # ---------- 基础设施 ----------
 
+
 def sh(args, env=None, check=True, capture=True, stdin=None):
-    p = subprocess.run(args, cwd=ROOT, env={**os.environ, **(env or {})}, text=True, input=stdin,
-                       capture_output=capture)
+    p = subprocess.run(
+        args, cwd=ROOT, env={**os.environ, **(env or {})}, text=True, input=stdin, capture_output=capture
+    )
     if check and p.returncode != 0:
         raise RuntimeError(f"{' '.join(args)} -> {p.returncode}: {(p.stderr or '')[-400:]}")
     return p.stdout if capture else ""
@@ -69,10 +72,16 @@ def http(method, path, body=None, data=None, headers=None, key=KEY, timeout=60):
 
 def db():
     import pymysql
-    return pymysql.connect(host=os.environ.get("MYSQL_HOST", "127.0.0.1"), port=int(os.environ.get("MYSQL_PORT", "3306")),
-                           user=os.environ.get("MYSQL_USER", "vod"), password=dotenv("MYSQL_PASSWORD"),
-                           database=os.environ.get("MYSQL_DB", "vod"), autocommit=True,
-                           cursorclass=pymysql.cursors.DictCursor)
+
+    return pymysql.connect(
+        host=os.environ.get("MYSQL_HOST", "127.0.0.1"),
+        port=int(os.environ.get("MYSQL_PORT", "3306")),
+        user=os.environ.get("MYSQL_USER", "vod"),
+        password=dotenv("MYSQL_PASSWORD"),
+        database=os.environ.get("MYSQL_DB", "vod"),
+        autocommit=True,
+        cursorclass=pymysql.cursors.DictCursor,
+    )
 
 
 def one(sql, *args):
@@ -86,8 +95,11 @@ def one(sql, *args):
 
 
 def job(job_id):
-    return one("SELECT id, status, attempts, claim_version, worker_id, error_code, last_error "
-               "FROM vod_transcode_job WHERE id=%s", job_id)
+    return one(
+        "SELECT id, status, attempts, claim_version, worker_id, error_code, last_error "
+        "FROM vod_transcode_job WHERE id=%s",
+        job_id,
+    )
 
 
 def asset_status(asset_id):
@@ -126,17 +138,33 @@ def worker_events(since):
 
 def worker_env(args, default=False):
     if default:
-        return {k: "" for k in ("WORKER_LEASE_SECONDS", "WORKER_HEARTBEAT_SECONDS", "WORKER_REQUEUE_DELAY_MS",
-                                "WORKER_RETRY_BASE_MS", "WORKER_RETRY_MAX_MS", "WORKER_SWEEP_INTERVAL_SECONDS",
-                                "WORKER_SWEEP_PENDING_AGE_SECONDS", "WORKER_OUTPUT_GC_GRACE_SECONDS",
-                                "WORKER_OUTPUT_GC_INTERVAL_SECONDS", "WORKER_STOP_GRACE_SECONDS")}
-    return {"WORKER_LEASE_SECONDS": str(args.lease_seconds), "WORKER_HEARTBEAT_SECONDS": str(args.heartbeat_seconds),
-            "WORKER_REQUEUE_DELAY_MS": str(args.requeue_ms), "WORKER_RETRY_BASE_MS": str(args.retry_base_ms),
-            "WORKER_RETRY_MAX_MS": str(args.retry_base_ms * 8), "WORKER_SWEEP_INTERVAL_SECONDS": "10",
-            "WORKER_SWEEP_PENDING_AGE_SECONDS": "20",
-            # 缩短的清理宽限期（Worker 会把它抬到不小于租约）
-            "WORKER_OUTPUT_GC_GRACE_SECONDS": str(args.gc_grace_seconds),
-            "WORKER_OUTPUT_GC_INTERVAL_SECONDS": str(args.gc_interval_seconds)}
+        return {
+            k: ""
+            for k in (
+                "WORKER_LEASE_SECONDS",
+                "WORKER_HEARTBEAT_SECONDS",
+                "WORKER_REQUEUE_DELAY_MS",
+                "WORKER_RETRY_BASE_MS",
+                "WORKER_RETRY_MAX_MS",
+                "WORKER_SWEEP_INTERVAL_SECONDS",
+                "WORKER_SWEEP_PENDING_AGE_SECONDS",
+                "WORKER_OUTPUT_GC_GRACE_SECONDS",
+                "WORKER_OUTPUT_GC_INTERVAL_SECONDS",
+                "WORKER_STOP_GRACE_SECONDS",
+            )
+        }
+    return {
+        "WORKER_LEASE_SECONDS": str(args.lease_seconds),
+        "WORKER_HEARTBEAT_SECONDS": str(args.heartbeat_seconds),
+        "WORKER_REQUEUE_DELAY_MS": str(args.requeue_ms),
+        "WORKER_RETRY_BASE_MS": str(args.retry_base_ms),
+        "WORKER_RETRY_MAX_MS": str(args.retry_base_ms * 8),
+        "WORKER_SWEEP_INTERVAL_SECONDS": "10",
+        "WORKER_SWEEP_PENDING_AGE_SECONDS": "20",
+        # 缩短的清理宽限期（Worker 会把它抬到不小于租约）
+        "WORKER_OUTPUT_GC_GRACE_SECONDS": str(args.gc_grace_seconds),
+        "WORKER_OUTPUT_GC_INTERVAL_SECONDS": str(args.gc_interval_seconds),
+    }
 
 
 def scale_workers(n, env):
@@ -158,9 +186,28 @@ def container_for(worker_id):
 
 
 def mp4(path, seconds):
-    args = ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=30",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", str(seconds),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]
+    args = [
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=720x1280:rate=30",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000",
+        "-t",
+        str(seconds),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-shortest",
+    ]
     if shutil.which("ffmpeg"):
         sh(["ffmpeg", *args, path])
         return
@@ -186,8 +233,9 @@ def upload(media, seconds):
     status, opened = http("POST", "/api/v1/uploads", {"encrypted": False, "filename": "fault.mp4"})
     assert status == 200, (status, opened)
     with open(media.file(seconds), "rb") as f:
-        req = urllib.request.Request(opened["put_url"], data=f.read(), method="PUT",
-                                     headers={"Content-Type": "video/mp4"})
+        req = urllib.request.Request(
+            opened["put_url"], data=f.read(), method="PUT", headers={"Content-Type": "video/mp4"}
+        )
     with urllib.request.urlopen(req, timeout=120) as resp:
         assert resp.status in (200, 204), resp.status
     return opened
@@ -205,8 +253,9 @@ def submit(media, seconds):
 
 
 def wait_terminal(asset_id, timeout):
-    return wait(lambda: (asset_status(asset_id) in ("READY", "FAILED", "CANCELLED")) and asset_status(asset_id),
-                timeout, 2)
+    return wait(
+        lambda: (asset_status(asset_id) in ("READY", "FAILED", "CANCELLED")) and asset_status(asset_id), timeout, 2
+    )
 
 
 def publish_duplicates(job_ids_assets, copies):
@@ -222,17 +271,20 @@ def publish_duplicates(job_ids_assets, copies):
         "        body = transcode_message(job_id, asset_id, 'fault-dup')\n"
         "        body['origin'] = 'core'\n"
         "        publish(ch, Q_MAIN, body)\n"
-        "conn.close()\n")
+        "conn.close()\n"
+    )
     sh(["docker", "compose", "exec", "-T", "worker", "python", "-"], stdin=script)
 
 
 # ---------- 场景 ----------
 
+
 def scenario_kill(args, media):
     """kill 正在转码的 worker → 租约过期或重投后由另一个 worker 完成，资产 READY，claim_version ≥ 2。"""
     asset_id, job_id = submit(media, args.video_seconds)
-    running = wait(lambda: (lambda j: j if j and j["status"] == "RUNNING" and j["worker_id"] else None)(job(job_id)),
-                   args.timeout)
+    running = wait(
+        lambda: (lambda j: j if j and j["status"] == "RUNNING" and j["worker_id"] else None)(job(job_id)), args.timeout
+    )
     if not running:
         return False, f"job {job_id} never RUNNING: {job(job_id)}"
     cid = container_for(running["worker_id"])
@@ -245,8 +297,11 @@ def scenario_kill(args, media):
         sh(["docker", "start", cid], check=False)
     j = job(job_id)
     ok = final == "READY" and j["status"] == "SUCCEEDED" and j["claim_version"] >= 2
-    return ok, f"asset {asset_id}={final}, job {job_id} status={j['status']} claim_version={j['claim_version']} " \
-               f"killed={running['worker_id']}"
+    return (
+        ok,
+        f"asset {asset_id}={final}, job {job_id} status={j['status']} claim_version={j['claim_version']} "
+        f"killed={running['worker_id']}",
+    )
 
 
 def scenario_dup(args, media):
@@ -268,10 +323,17 @@ def scenario_dup(args, media):
         elif e.get("event") == "job_done":
             done[e["job_id"]] = done.get(e["job_id"], 0) + 1
     clashes = {k: v for k, v in starts.items() if len(v) != 1}
-    ok = (all(s == "READY" for s in finals.values()) and not clashes
-          and all(done.get(j) == 1 for j, _ in pairs) and all(k[1] is not None for k in starts))
-    return ok, f"finals={finals} job_done={done} starts={{{', '.join(f'{k}: {sorted(v)}' for k, v in starts.items())}}} " \
-               f"clashes={clashes}"
+    ok = (
+        all(s == "READY" for s in finals.values())
+        and not clashes
+        and all(done.get(j) == 1 for j, _ in pairs)
+        and all(k[1] is not None for k in starts)
+    )
+    return (
+        ok,
+        f"finals={finals} job_done={done} starts={{{', '.join(f'{k}: {sorted(v)}' for k, v in starts.items())}}} "
+        f"clashes={clashes}",
+    )
 
 
 def scenario_minio(args, media):
@@ -291,8 +353,11 @@ def scenario_minio(args, media):
     t_down = time.time()
     try:
         # 任务在停机前就跑完了（源太短）也会让这里等满上限，下面按 hit=False 判 FAIL
-        wait(lambda: job_errors() or (job(job_id) or {}).get("status") in ("SUCCEEDED", "FAILED", "CANCELLED"),
-             args.outage_seconds, 1.0)
+        wait(
+            lambda: job_errors() or (job(job_id) or {}).get("status") in ("SUCCEEDED", "FAILED", "CANCELLED"),
+            args.outage_seconds,
+            1.0,
+        )
     finally:
         compose("start", "minio")
     down = round(time.time() - t_down, 1)
@@ -301,8 +366,11 @@ def scenario_minio(args, media):
     errors = job_errors()
     hit = bool(errors)
     ok = hit and (final == "READY" or (final == "FAILED" and j["status"] == "FAILED" and j["error_code"]))
-    return ok, f"minio down {down}s, asset {asset_id}={final}, job status={j['status']} attempts={j['attempts']} " \
-               f"error_code={j['error_code']} job_errors={[e.get('error_code') for e in errors]}"
+    return (
+        ok,
+        f"minio down {down}s, asset {asset_id}={final}, job status={j['status']} attempts={j['attempts']} "
+        f"error_code={j['error_code']} job_errors={[e.get('error_code') for e in errors]}",
+    )
 
 
 def scenario_rabbitmq(args, media):
@@ -321,8 +389,11 @@ def scenario_rabbitmq(args, media):
     wait(lambda: (one(*q) or {}).get("status") == "PUBLISHED", args.outbox_wait_seconds, 2)
     row = one(*q)
     ok = bool(pending_while_down) and final == "READY" and row and row["status"] == "PUBLISHED"
-    return ok, f"outbox while down={'PENDING' if pending_while_down else 'not PENDING'}, " \
-               f"after={row}, asset {opened['asset_id']}={final}"
+    return (
+        ok,
+        f"outbox while down={'PENDING' if pending_while_down else 'not PENDING'}, "
+        f"after={row}, asset {opened['asset_id']}={final}",
+    )
 
 
 def scenario_cancel(args, media):
@@ -341,16 +412,32 @@ def scenario_cancel(args, media):
         seen.add(asset_status(asset_id))
         time.sleep(1)
     again, body2 = http("POST", f"/api/v1/jobs/{job_id}/cancel")
-    fenced = [e["event"] for e in worker_events(since)
-              if e.get("job_id") == job_id and e.get("event") in ("lease_lost", "drop_fenced")]
-    done = one("SELECT s.id FROM vod_transcode_job s JOIN vod_transcode_job c ON c.tenant_id=s.tenant_id "
-               "WHERE c.id=%s AND s.status='SUCCEEDED' ORDER BY s.id DESC LIMIT 1", job_id)
+    fenced = [
+        e["event"]
+        for e in worker_events(since)
+        if e.get("job_id") == job_id and e.get("event") in ("lease_lost", "drop_fenced")
+    ]
+    done = one(
+        "SELECT s.id FROM vod_transcode_job s JOIN vod_transcode_job c ON c.tenant_id=s.tenant_id "
+        "WHERE c.id=%s AND s.status='SUCCEEDED' ORDER BY s.id DESC LIMIT 1",
+        job_id,
+    )
     conflict = http("POST", f"/api/v1/jobs/{done['id']}/cancel")[0] if done else None
     j = job(job_id)
-    ok = ("READY" not in seen and j["status"] == "CANCELLED" and asset_status(asset_id) == "CANCELLED"
-          and again == 200 and body2.get("status") == "CANCELLED" and fenced and conflict in (409, None))
-    return ok, f"asset states seen={sorted(s for s in seen if s)}, job={j['status']} v{j['claim_version']}, " \
-               f"worker events={fenced}, cancel again={again}, cancel SUCCEEDED job={conflict}"
+    ok = (
+        "READY" not in seen
+        and j["status"] == "CANCELLED"
+        and asset_status(asset_id) == "CANCELLED"
+        and again == 200
+        and body2.get("status") == "CANCELLED"
+        and fenced
+        and conflict in (409, None)
+    )
+    return (
+        ok,
+        f"asset states seen={sorted(s for s in seen if s)}, job={j['status']} v{j['claim_version']}, "
+        f"worker events={fenced}, cancel again={again}, cancel SUCCEEDED job={conflict}",
+    )
 
 
 def hls_object_count(prefix):
@@ -367,7 +454,8 @@ def hls_object_count(prefix):
         "    if not page.get('IsTruncated'):\n"
         "        break\n"
         "    kw['ContinuationToken'] = page['NextContinuationToken']\n"
-        "print(n)\n")
+        "print(n)\n"
+    )
     return int(sh(["docker", "compose", "exec", "-T", "worker", "python", "-"], stdin=script).strip() or -1)
 
 
@@ -375,7 +463,9 @@ def prefixes_of(job_id):
     conn = db()
     try:
         with conn.cursor() as c:
-            c.execute("SELECT prefix, claim_version, status FROM vod_output_prefix WHERE job_id=%s ORDER BY id", (job_id,))
+            c.execute(
+                "SELECT prefix, claim_version, status FROM vod_output_prefix WHERE job_id=%s ORDER BY id", (job_id,)
+            )
             return c.fetchall()
     finally:
         conn.close()
@@ -386,8 +476,11 @@ def scenario_gc(args, media):
     vod_output_prefix 只有一个 ACTIVE 且等于资产 hls_prefix；A 的前缀变 GARBAGE，缩短的宽限期后被清理线程删光（DELETED）；
     B 的前缀对象还在、播放地址可拉到 master。抓不到 A 正在上传的窗口时判 FAIL（加大 --video-seconds 重试）。"""
     asset_id, job_id = submit(media, args.video_seconds)
-    writing = wait(lambda: one("SELECT prefix, claim_version FROM vod_output_prefix "
-                               "WHERE job_id=%s AND status='WRITING'", job_id), args.timeout, 0.1)
+    writing = wait(
+        lambda: one("SELECT prefix, claim_version FROM vod_output_prefix WHERE job_id=%s AND status='WRITING'", job_id),
+        args.timeout,
+        0.1,
+    )
     if not writing:
         return False, f"never saw a WRITING prefix for job {job_id}: {prefixes_of(job_id)} job={job(job_id)}"
     running = job(job_id)
@@ -396,8 +489,11 @@ def scenario_gc(args, media):
         return False, f"window missed: job={running} writing={writing}"
     sh(["docker", "pause", cid])
     try:
-        one("UPDATE vod_transcode_job SET locked_until = NOW() - INTERVAL 1 SECOND WHERE id=%s AND claim_version=%s",
-            job_id, writing["claim_version"])
+        one(
+            "UPDATE vod_transcode_job SET locked_until = NOW() - INTERVAL 1 SECOND WHERE id=%s AND claim_version=%s",
+            job_id,
+            writing["claim_version"],
+        )
         final = wait_terminal(asset_id, args.timeout * 2)
     finally:
         sh(["docker", "unpause", cid], check=False)
@@ -406,30 +502,42 @@ def scenario_gc(args, media):
     active = [r["prefix"] for r in rows if r["status"] == "ACTIVE"]
     a_prefix = writing["prefix"]
     switched = final == "READY" and active == [hls] and hls != a_prefix
-    deleted = wait(lambda: any(r["prefix"] == a_prefix and r["status"] == "DELETED" for r in prefixes_of(job_id)),
-                   max(args.gc_grace_seconds, args.lease_seconds) + args.gc_interval_seconds * 3 + args.timeout, 2)
+    deleted = wait(
+        lambda: any(r["prefix"] == a_prefix and r["status"] == "DELETED" for r in prefixes_of(job_id)),
+        max(args.gc_grace_seconds, args.lease_seconds) + args.gc_interval_seconds * 3 + args.timeout,
+        2,
+    )
     a_left = hls_object_count(a_prefix)
     b_left = hls_object_count(hls) if hls else -1
     status, token = http("POST", f"/api/v1/assets/{asset_id}/playback-token")
     master = http("GET", token.get("master_url", "/missing"), key=None)[0] if status == 200 else status
     gen_url = status == 200 and f"/{hls.split('/')[-2]}/master.m3u8" in token.get("master_url", "")
     ok = switched and bool(deleted) and a_left == 0 and b_left > 0 and master == 200 and gen_url
-    return ok, f"asset {asset_id}={final} hls_prefix={hls} prefixes={[(r['prefix'], r['status']) for r in prefixes_of(job_id)]} " \
-               f"A({a_prefix}) objects left={a_left}, B objects={b_left}, master via nginx={master}, gen url={gen_url}"
+    return (
+        ok,
+        f"asset {asset_id}={final} hls_prefix={hls} prefixes={[(r['prefix'], r['status']) for r in prefixes_of(job_id)]} "
+        f"A({a_prefix}) objects left={a_left}, B objects={b_left}, master via nginx={master}, gen url={gen_url}",
+    )
 
 
 def scenario_stop(args, media):
     """plan/capacity：转码中 docker stop 一个 worker（SIGTERM，宽限期 --stop-grace-seconds）→ 宽限期到点放弃租约、
     消息退回队列，另一个 worker 在宽限期加少量余量内接手并完成；租约故意设得很长（--stop-lease-seconds），
     不是等租约过期；旧进程不再写任何东西，重试次数不被消耗。"""
-    env = dict(worker_env(args), WORKER_LEASE_SECONDS=str(args.stop_lease_seconds),
-               WORKER_STOP_GRACE_SECONDS=str(args.stop_grace_seconds))
+    env = dict(
+        worker_env(args),
+        WORKER_LEASE_SECONDS=str(args.stop_lease_seconds),
+        WORKER_STOP_GRACE_SECONDS=str(args.stop_grace_seconds),
+    )
     scale_workers(2, env)
     since = now_utc()
     try:
         asset_id, job_id = submit(media, args.video_seconds)
-        running = wait(lambda: (lambda j: j if j and j["status"] == "RUNNING" and j["worker_id"] else None)(job(job_id)),
-                       args.timeout, 0.5)
+        running = wait(
+            lambda: (lambda j: j if j and j["status"] == "RUNNING" and j["worker_id"] else None)(job(job_id)),
+            args.timeout,
+            0.5,
+        )
         if not running:
             return False, f"job {job_id} never RUNNING: {job(job_id)}"
         old_worker, v1 = running["worker_id"], running["claim_version"]
@@ -443,8 +551,13 @@ def scenario_stop(args, media):
         sh(["docker", "stop", "-t", str(args.stop_grace_seconds + 20), cid])
         t_restarted = time.time() - t0
         exit_code = sh(["docker", "inspect", "-f", "{{.State.ExitCode}}", cid]).strip()
-        taken = wait(lambda: (lambda j: j if j and j["claim_version"] >= v1 + 2 and j["status"] in ("RUNNING", "SUCCEEDED")
-                              else None)(job(job_id)), args.stop_grace_seconds + args.timeout, 0.5)
+        taken = wait(
+            lambda: (
+                lambda j: j if j and j["claim_version"] >= v1 + 2 and j["status"] in ("RUNNING", "SUCCEEDED") else None
+            )(job(job_id)),
+            args.stop_grace_seconds + args.timeout,
+            0.5,
+        )
         t_taken = time.time() - t0
         final = wait_terminal(asset_id, args.timeout)
         t_done = time.time() - t0
@@ -454,20 +567,37 @@ def scenario_stop(args, media):
         old_done = [e for e in events if e.get("event") == "job_done" and e.get("claim_version") == v1]
         starts = [(e.get("worker"), e.get("claim_version")) for e in events if e.get("event") == "job_start"]
         limit = args.stop_grace_seconds + args.stop_margin_seconds
-        ok = (final == "READY" and j["status"] == "SUCCEEDED" and len(released) == 1 and not old_done
-              and taken is not None and t_taken <= limit and j["attempts"] == 1 and exit_code == "0"
-              and any(w != old_worker and v == v1 + 2 for w, v in starts))
-        return ok, (f"asset {asset_id}={final}, job {job_id} {j['status']} claim_version {v1}->{j['claim_version']} "
-                    f"attempts={j['attempts']}; lease_released by old={len(released)}, old job_done={len(old_done)}, "
-                    f"starts={starts}; stop took {t_restarted:.1f}s (exit {exit_code}), taken over after {t_taken:.1f}s "
-                    f"(limit grace {args.stop_grace_seconds}s + {args.stop_margin_seconds}s; lease {args.stop_lease_seconds}s), "
-                    f"READY after {t_done:.1f}s")
+        ok = (
+            final == "READY"
+            and j["status"] == "SUCCEEDED"
+            and len(released) == 1
+            and not old_done
+            and taken is not None
+            and t_taken <= limit
+            and j["attempts"] == 1
+            and exit_code == "0"
+            and any(w != old_worker and v == v1 + 2 for w, v in starts)
+        )
+        return ok, (
+            f"asset {asset_id}={final}, job {job_id} {j['status']} claim_version {v1}->{j['claim_version']} "
+            f"attempts={j['attempts']}; lease_released by old={len(released)}, old job_done={len(old_done)}, "
+            f"starts={starts}; stop took {t_restarted:.1f}s (exit {exit_code}), taken over after {t_taken:.1f}s "
+            f"(limit grace {args.stop_grace_seconds}s + {args.stop_margin_seconds}s; lease {args.stop_lease_seconds}s), "
+            f"READY after {t_done:.1f}s"
+        )
     finally:
         scale_workers(2, worker_env(args))  # 重建两个副本（含被停掉的那个），其余场景用原来的短租约
 
 
-SCENARIOS = {"kill": scenario_kill, "dup": scenario_dup, "minio": scenario_minio,
-             "rabbitmq": scenario_rabbitmq, "cancel": scenario_cancel, "gc": scenario_gc, "stop": scenario_stop}
+SCENARIOS = {
+    "kill": scenario_kill,
+    "dup": scenario_dup,
+    "minio": scenario_minio,
+    "rabbitmq": scenario_rabbitmq,
+    "cancel": scenario_cancel,
+    "gc": scenario_gc,
+    "stop": scenario_stop,
+}
 
 
 def main():
@@ -482,19 +612,36 @@ def main():
     ap.add_argument("--short-seconds", type=int, default=6)
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--copies", type=int, default=3, help="extra deliveries per job in the dup scenario")
-    ap.add_argument("--outage-seconds", type=int, default=300,
-                    help="minio scenario: max outage; MinIO is started again as soon as the job logs job_error")
+    ap.add_argument(
+        "--outage-seconds",
+        type=int,
+        default=300,
+        help="minio scenario: max outage; MinIO is started again as soon as the job logs job_error",
+    )
     ap.add_argument("--observe-seconds", type=int, default=20, help="extra time to watch a cancelled job")
-    ap.add_argument("--outbox-wait-seconds", type=int, default=330,
-                    help="rabbitmq: after READY, wait this long for the outbox row to be PUBLISHED (>= vod.outbox.max-backoff-seconds)")
+    ap.add_argument(
+        "--outbox-wait-seconds",
+        type=int,
+        default=330,
+        help="rabbitmq: after READY, wait this long for the outbox row to be PUBLISHED (>= vod.outbox.max-backoff-seconds)",
+    )
     ap.add_argument("--gc-grace-seconds", type=int, default=30, help="shortened WORKER_OUTPUT_GC_GRACE_SECONDS")
     ap.add_argument("--gc-interval-seconds", type=int, default=5, help="shortened WORKER_OUTPUT_GC_INTERVAL_SECONDS")
-    ap.add_argument("--stop-grace-seconds", type=int, default=5,
-                    help="stop: WORKER_STOP_GRACE_SECONDS for the restarted worker (shorter than the transcode)")
-    ap.add_argument("--stop-lease-seconds", type=int, default=600,
-                    help="stop: deliberately long lease, so a quick takeover can only come from the released lease")
-    ap.add_argument("--stop-margin-seconds", type=int, default=15,
-                    help="stop: takeover must happen within grace + this margin")
+    ap.add_argument(
+        "--stop-grace-seconds",
+        type=int,
+        default=5,
+        help="stop: WORKER_STOP_GRACE_SECONDS for the restarted worker (shorter than the transcode)",
+    )
+    ap.add_argument(
+        "--stop-lease-seconds",
+        type=int,
+        default=600,
+        help="stop: deliberately long lease, so a quick takeover can only come from the released lease",
+    )
+    ap.add_argument(
+        "--stop-margin-seconds", type=int, default=15, help="stop: takeover must happen within grace + this margin"
+    )
     ap.add_argument("--no-restore", action="store_true")
     args = ap.parse_args()
     chosen = [s.strip() for s in args.only.split(",") if s.strip()]

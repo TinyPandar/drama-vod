@@ -15,6 +15,7 @@
 --shots 给目录时在 1440×900 / 1280×800 / 375×812 下截图，一次性密钥区域会被打码。
 只报告真实跑出的结果。
 """
+
 import argparse, os, pathlib, re, subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
 
 from playwright.sync_api import sync_playwright, expect
@@ -46,9 +47,35 @@ def check(name, ok, detail=""):
 
 
 def ffmpeg(path, seconds, size, bitrate):
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=30",
-                    "-f", "lavfi", "-i", "sine=frequency=440", "-t", str(seconds), "-c:v", "libx264", "-b:v", bitrate,
-                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path)], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size={size}:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440",
+            "-t",
+            str(seconds),
+            "-c:v",
+            "libx264",
+            "-b:v",
+            bitrate,
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(path),
+        ],
+        check=True,
+    )
 
 
 def raw_status(path, headers):
@@ -136,19 +163,29 @@ def main():
         # ---------- 1. 登录 ----------
         print("== 1. 未登录与管理登录", flush=True)
         go("/tenants")
-        check("未登录打开「租户与 Key」去登录页", "#/login" in page.url and seen(page.get_by_role("heading", name="管理登录", exact=True)),
-              page.url)
+        check(
+            "未登录打开「租户与 Key」去登录页",
+            "#/login" in page.url and seen(page.get_by_role("heading", name="管理登录", exact=True)),
+            page.url,
+        )
         shot("login")
         page.fill("#u", user)
         page.fill("#p", password + "x")
         page.get_by_role("button", name="登录", exact=True).click()
         err = page.locator(".alert.err")
         expect(err).to_be_visible()
-        check("口令错误给出中文提示", "401" not in err.locator(".a-title").inner_text(), err.locator(".a-title").inner_text())
+        check(
+            "口令错误给出中文提示",
+            "401" not in err.locator(".a-title").inner_text(),
+            err.locator(".a-title").inner_text(),
+        )
         page.fill("#p", password)
         page.get_by_role("button", name="登录", exact=True).click()
         page.wait_for_url(re.compile(r"#/tenants$"))
-        check("登录后回到「租户与 Key」并高亮", page.locator("nav .item.on").first.inner_text().strip().startswith("租户与 Key"))
+        check(
+            "登录后回到「租户与 Key」并高亮",
+            page.locator("nav .item.on").first.inner_text().strip().startswith("租户与 Key"),
+        )
         check("页头显示管理员用户名", user in page.locator("header .who.admin").inner_text())
 
         # ---------- 2. 未选 Key 的租户页 ----------
@@ -156,8 +193,10 @@ def main():
         for path, title in (("/assets", "资产"), ("/usage", "用量与配额")):
             go(path)
             text = body()
-            check(f"未选 Key 打开「{title}」出现引导、没有 401", "未选用租户 Key" in text and "401" not in text
-                  and "unauthorized" not in text.lower())
+            check(
+                f"未选 Key 打开「{title}」出现引导、没有 401",
+                "未选用租户 Key" in text and "401" not in text and "unauthorized" not in text.lower(),
+            )
         shot("assets-no-key")
 
         # ---------- 3. 租户、配额、Key、模板 ----------
@@ -185,8 +224,11 @@ def main():
         page.wait_for_load_state("networkidle")
         page.reload()
         page.wait_for_load_state("networkidle")
-        check("配额保存后刷新仍在", page.input_value("#q2") == "2" and page.input_value("#q3") == "50",
-              f"{page.input_value('#q2')} {page.input_value('#q3')}")
+        check(
+            "配额保存后刷新仍在",
+            page.input_value("#q2") == "2" and page.input_value("#q3") == "50",
+            f"{page.input_value('#q2')} {page.input_value('#q3')}",
+        )
         page.fill("#kn", "console-live")
         page.get_by_role("button", name="新建 Key", exact=True).click()
         secret = page.locator(".secret-val")
@@ -261,12 +303,16 @@ def main():
         print("== 5. 资产详情与试播", flush=True)
         go(f"/assets/{small_id}")
         refresh_until(lambda: "READY" in page.locator("h2").first.inner_text(), f"资产 #{small_id} READY")
-        check("资产详情显示封面", page.locator("img").count() >= 1 and page.locator("img").first.evaluate("i => i.naturalWidth") > 0)
+        check(
+            "资产详情显示封面",
+            page.locator("img").count() >= 1 and page.locator("img").first.evaluate("i => i.naturalWidth") > 0,
+        )
         page.get_by_role("button", name="申请播放 token 并试播", exact=True).click()
         video = page.locator("video.player")
         expect(video).to_be_visible()
-        page.wait_for_function("() => { const v = document.querySelector('video.player'); return v && v.currentTime > 1 }",
-                               timeout=60000)
+        page.wait_for_function(
+            "() => { const v = document.querySelector('video.player'); return v && v.currentTime > 1 }", timeout=60000
+        )
         check("浏览器里真的播放（currentTime > 1s）", True)
         shot("asset-detail")
         page.select_option("#tpl", f"tpl_{suffix}")
@@ -328,12 +374,18 @@ def main():
         check("用量与配额页显示配额和历史", "配额" in body() and page.locator("table").count() >= 1)
         shot("usage")
         go("/templates")
-        check("模板页同时有系统模板和租户模板", seen(page.get_by_text("ladder_v1")) and seen(page.get_by_text(f"tpl_{suffix}")))
+        check(
+            "模板页同时有系统模板和租户模板",
+            seen(page.get_by_text("ladder_v1")) and seen(page.get_by_text(f"tpl_{suffix}")),
+        )
 
         # ---------- 9a. 标题、搜索与删除（路线 B） ----------
         print("== 8b. 资产标题、搜索与删除", flush=True)
         go("/assets")
-        check("列表显示上传时填的标题和标签", seen(page.get_by_text(f"短剧样片 {suffix}")) and seen(page.locator(".tag", has_text="第一季")))
+        check(
+            "列表显示上传时填的标题和标签",
+            seen(page.get_by_text(f"短剧样片 {suffix}")) and seen(page.locator(".tag", has_text="第一季")),
+        )
         page.fill("#fq", suffix)
         page.get_by_role("button", name="筛选", exact=True).click()
         page.wait_for_load_state("networkidle")
@@ -375,11 +427,17 @@ def main():
         check("轮换后新明文显示一次且不同", key2 and key2 != key1)
         page.get_by_role("button", name="我已保存，关闭", exact=True).click()
         go("/assets")
-        check("旧 Key 被拒绝后出现失效引导", seen(page.get_by_role("heading", name="当前选用的租户 Key 已失效", exact=True)))
+        check(
+            "旧 Key 被拒绝后出现失效引导",
+            seen(page.get_by_role("heading", name="当前选用的租户 Key 已失效", exact=True)),
+        )
         check("页头标识变成失效", seen(page.locator("header .who.bad")))
-        check("失效引导说明管理登录仍有效，401 只出现在最后一行小字",
-              "管理登录仍然有效" in body() and "401" not in page.locator(".state h2").inner_text()
-              and "401" not in page.locator(".state p").first.inner_text())
+        check(
+            "失效引导说明管理登录仍有效，401 只出现在最后一行小字",
+            "管理登录仍然有效" in body()
+            and "401" not in page.locator(".state h2").inner_text()
+            and "401" not in page.locator(".state p").first.inner_text(),
+        )
         shot("assets-key-rejected")
         go("/tenants")
         check("Key 失效时管理页仍可用", seen(page.locator("tr", has_text=tname)))
@@ -394,7 +452,9 @@ def main():
         page.wait_for_load_state("networkidle")
         check("撤销 Key 有确认框", any("撤销" in m for m in dialogs))
         go("/usage")
-        check("撤销后租户页显示失效引导", seen(page.get_by_role("heading", name="当前选用的租户 Key 已失效", exact=True)))
+        check(
+            "撤销后租户页显示失效引导", seen(page.get_by_role("heading", name="当前选用的租户 Key 已失效", exact=True))
+        )
 
         page.evaluate("() => sessionStorage.setItem('vod.admin.token', 'vadm1.forged.token')")
         page.reload()
@@ -408,7 +468,10 @@ def main():
         page.wait_for_url(re.compile(r"#/tenants"))
         check("重新登录后回到原页面", page.url.endswith("#/tenants"))
         check("服务端直接拒绝被撤销的 Key", raw_status("/api/v1/assets", {"X-Api-Key": key2}) == 401)
-        check("服务端直接拒绝伪造的管理 JWT", raw_status("/api/v1/admin/tenants", {"Authorization": "Bearer vadm1.forged"}) == 401)
+        check(
+            "服务端直接拒绝伪造的管理 JWT",
+            raw_status("/api/v1/admin/tenants", {"Authorization": "Bearer vadm1.forged"}) == 401,
+        )
 
         # ---------- 10. 窄屏与退出 ----------
         print("== 10. 窄屏抽屉与退出", flush=True)
@@ -419,10 +482,14 @@ def main():
         page.get_by_role("button", name="打开导航", exact=True).click()
         side = page.locator("#side")
         page.wait_for_timeout(300)
-        opened = page.evaluate("() => { const r = document.querySelector('#side').getBoundingClientRect(); return r.right > 100 }")
+        opened = page.evaluate(
+            "() => { const r = document.querySelector('#side').getBoundingClientRect(); return r.right > 100 }"
+        )
         page.keyboard.press("Escape")
         page.wait_for_timeout(400)
-        closed = page.evaluate("() => { const r = document.querySelector('#side').getBoundingClientRect(); return r.right <= 1 }")
+        closed = page.evaluate(
+            "() => { const r = document.querySelector('#side').getBoundingClientRect(); return r.right <= 1 }"
+        )
         check("375 宽抽屉可打开、Esc 关闭", opened and closed, f"opened={opened} closed={closed}")
         page.set_viewport_size({"width": 1440, "height": 900})
         legacy = page.locator("a", has_text="短剧场").get_attribute("href")

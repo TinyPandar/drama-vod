@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """不需要 Docker。scripts/dlq.py：list 只看不丢；replay 只接受 FAILED 的 Core 任务、以库为准写 outbox。
 真实 MySQL 上的重放见 scripts/test_fencing_mysql.py。"""
+
 import json, os, sys, types, unittest
 
 sys.path.insert(0, os.path.dirname(__file__))

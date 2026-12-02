@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """不需要 Docker/MySQL。用假 cursor 检查资产状态更新带 claim_version 围栏。"""
+
 import os, sys, unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "worker"))

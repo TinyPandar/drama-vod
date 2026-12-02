@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """不需要 Docker/MySQL。Phase 4 输出前缀清理：只删过了宽限期的 GARBAGE 任务专属前缀，
 删前复核不是资产当前 hls_prefix；ACTIVE、固定前缀、旧 Demo 前缀永远不删。SQL 在 test_fencing_mysql.py 里用真实 MySQL 核对。"""
+
 import os, sys, unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "worker"))
@@ -77,11 +78,14 @@ class GcTest(unittest.TestCase):
         self.assertEqual(params, (7200, 20))
 
     def test_deletes_garbage_in_batches_and_marks_deleted(self):
-        keys = {f"assets/v1/5/9-1/720p/seg_{i:05d}.ts" for i in range(7)} | {"assets/v1/5/9-1/master.m3u8",
-                                                                            "assets/v1/5/9-2/master.m3u8"}
+        keys = {f"assets/v1/5/9-1/720p/seg_{i:05d}.ts" for i in range(7)} | {
+            "assets/v1/5/9-1/master.m3u8",
+            "assets/v1/5/9-2/master.m3u8",
+        }
         s3 = FakeS3(keys)
-        c = FakeCursor(due=[row(1, 5, "assets/v1/5/9-1/")],
-                       state={1: {"status": "GARBAGE", "hls_prefix": "assets/v1/5/9-2/"}})
+        c = FakeCursor(
+            due=[row(1, 5, "assets/v1/5/9-1/")], state={1: {"status": "GARBAGE", "hls_prefix": "assets/v1/5/9-2/"}}
+        )
         self.assertEqual(output_gc.gc_pass(c, s3, "vod-hls", 3600, 20, 3), (1, 8, 0))
         self.assertTrue(all(len(batch) <= 3 for batch in s3.deletes))
         self.assertEqual(s3.keys, {"assets/v1/5/9-2/master.m3u8"})  # ACTIVE 前缀原样
@@ -91,16 +95,26 @@ class GcTest(unittest.TestCase):
 
     def test_never_deletes_current_hls_prefix_or_non_garbage(self):
         s3 = FakeS3({"assets/v1/5/9-1/master.m3u8", "assets/v1/6/3-1/master.m3u8"})
-        c = FakeCursor(due=[row(1, 5, "assets/v1/5/9-1/"), row(2, 6, "assets/v1/6/3-1/")],
-                       state={1: {"status": "GARBAGE", "hls_prefix": "assets/v1/5/9-1/"},  # 删前复核：是当前前缀
-                              2: {"status": "ACTIVE", "hls_prefix": "assets/v1/6/4-1/"}})  # 期间被激活
+        c = FakeCursor(
+            due=[row(1, 5, "assets/v1/5/9-1/"), row(2, 6, "assets/v1/6/3-1/")],
+            state={
+                1: {"status": "GARBAGE", "hls_prefix": "assets/v1/5/9-1/"},  # 删前复核：是当前前缀
+                2: {"status": "ACTIVE", "hls_prefix": "assets/v1/6/4-1/"},
+            },
+        )  # 期间被激活
         self.assertEqual(output_gc.gc_pass(c, s3, "vod-hls", 3600, 20, 100), (0, 0, 2))
         self.assertEqual(s3.deletes, [])
         self.assertFalse(any("DELETED" in sql for sql, _ in c.calls))
 
     def test_fixed_and_legacy_prefixes_are_never_touched(self):
-        for prefix, asset in (("assets/v1/5/", 5), ("assets/5/", 5), ("assets/v1/6/9-1/", 5), ("assets/v1/5/9-1", 5),
-                              ("assets/v1/5/../6/9-1/", 5), ("", 5)):
+        for prefix, asset in (
+            ("assets/v1/5/", 5),
+            ("assets/5/", 5),
+            ("assets/v1/6/9-1/", 5),
+            ("assets/v1/5/9-1", 5),
+            ("assets/v1/5/../6/9-1/", 5),
+            ("", 5),
+        ):
             s3 = FakeS3({"assets/v1/5/master.m3u8", "assets/5/master.m3u8", "assets/v1/6/9-1/master.m3u8"})
             c = FakeCursor(due=[row(1, asset, prefix)], state={1: {"status": "GARBAGE", "hls_prefix": None}})
             self.assertEqual(output_gc.gc_pass(c, s3, "vod-hls", 3600, 20, 100), (0, 0, 1), prefix)
@@ -127,17 +141,16 @@ class PrefixStateTest(unittest.TestCase):
         self.assertIn("INSERT IGNORE", ins)
         self.assertEqual(ip, (5, 9, 2, "assets/v1/5/9-2/"))
         self.assertIn("SET status='ACTIVE'", act)
-        self.assertIn("status='WRITING'", act)          # 只允许 WRITING → ACTIVE
+        self.assertIn("status='WRITING'", act)  # 只允许 WRITING → ACTIVE
         self.assertNotIn("GARBAGE", act)
         self.assertIn("SET status='GARBAGE'", gar)
         self.assertIn("prefix<>%s", gar)
         self.assertIn("SET status='GARBAGE'", dis)
-        self.assertIn("status='WRITING'", dis)   # discard 不会把 ACTIVE 降级
+        self.assertIn("status='WRITING'", dis)  # discard 不会把 ACTIVE 降级
         self.assertEqual(dp, ("assets/v1/5/9-3/",))
 
-
     def test_activate_refuses_non_writing_prefix(self):
-        c = FakeCursor()   # execute 返回 0：自己的前缀已不是 WRITING
+        c = FakeCursor()  # execute 返回 0：自己的前缀已不是 WRITING
         self.assertFalse(output_prefix.activate(c, 5, "assets/v1/5/9-2/"))
         self.assertEqual(len(c.calls), 1)  # 不再去改同资产的其他前缀
 

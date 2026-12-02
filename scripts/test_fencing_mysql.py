@@ -8,6 +8,7 @@
   MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=root MYSQL_PASSWORD=... python3 scripts/test_fencing_mysql.py
 可选：FENCE_TEST_DB=库名，FENCE_TEST_KEEP=1 保留库便于排查。需要 PyMySQL。
 """
+
 import glob, os, re, sys, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,26 +30,35 @@ if not re.fullmatch(r"[A-Za-z0-9_]+", DB):
     raise SystemExit("FENCE_TEST_DB must be [A-Za-z0-9_]+")
 
 # 与 vod-api JobService.cancel 的条件 UPDATE 保持一致
-CANCEL_SQL = ("UPDATE vod_transcode_job SET status='CANCELLED', claim_version=claim_version+1, locked_until=NULL, "
-              "next_attempt_at=NULL, updated_at=CURRENT_TIMESTAMP "
-              "WHERE id=%s AND tenant_id=%s AND status IN ('PENDING','RETRYING','RUNNING')")
+CANCEL_SQL = (
+    "UPDATE vod_transcode_job SET status='CANCELLED', claim_version=claim_version+1, locked_until=NULL, "
+    "next_attempt_at=NULL, updated_at=CURRENT_TIMESTAMP "
+    "WHERE id=%s AND tenant_id=%s AND status IN ('PENDING','RETRYING','RUNNING')"
+)
 CANCEL_ASSET_SQL = "UPDATE vod_media_asset SET status='CANCELLED' WHERE id=%s AND tenant_id=%s AND status <> 'READY'"
 # 与 vod-api TranscodeService.reset 保持一致（Phase 5 重新转码 / 重试复用同一行）
-RESET_SQL = ("UPDATE vod_transcode_job SET status='PENDING', claim_version=claim_version+1, attempts=0, error_code=NULL, "
-             "last_error=NULL, locked_until=NULL, worker_id=NULL, next_attempt_at=NULL, template_id=%s, "
-             "updated_at=CURRENT_TIMESTAMP WHERE id=%s AND status=%s")
-CANCEL_PREFIX_SQL = ("UPDATE vod_output_prefix SET status='GARBAGE', updated_at=CURRENT_TIMESTAMP "
-                     "WHERE job_id=%s AND status='WRITING'")
+RESET_SQL = (
+    "UPDATE vod_transcode_job SET status='PENDING', claim_version=claim_version+1, attempts=0, error_code=NULL, "
+    "last_error=NULL, locked_until=NULL, worker_id=NULL, next_attempt_at=NULL, template_id=%s, "
+    "updated_at=CURRENT_TIMESTAMP WHERE id=%s AND status=%s"
+)
+CANCEL_PREFIX_SQL = (
+    "UPDATE vod_output_prefix SET status='GARBAGE', updated_at=CURRENT_TIMESTAMP WHERE job_id=%s AND status='WRITING'"
+)
 
 
 def connect(database=None, found_rows=False, autocommit=True):
-    return pymysql.connect(host=os.environ.get("MYSQL_HOST", "127.0.0.1"),
-                           port=int(os.environ.get("MYSQL_PORT", "3306")),
-                           user=os.environ.get("MYSQL_USER", "root"),
-                           password=os.environ.get("MYSQL_PASSWORD", ""),
-                           database=database, autocommit=autocommit, charset="utf8mb4",
-                           cursorclass=pymysql.cursors.DictCursor,
-                           client_flag=CLIENT.FOUND_ROWS if found_rows else 0)
+    return pymysql.connect(
+        host=os.environ.get("MYSQL_HOST", "127.0.0.1"),
+        port=int(os.environ.get("MYSQL_PORT", "3306")),
+        user=os.environ.get("MYSQL_USER", "root"),
+        password=os.environ.get("MYSQL_PASSWORD", ""),
+        database=database,
+        autocommit=autocommit,
+        charset="utf8mb4",
+        cursorclass=pymysql.cursors.DictCursor,
+        client_flag=CLIENT.FOUND_ROWS if found_rows else 0,
+    )
 
 
 def statements(path):
@@ -95,19 +105,35 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.conn = connect(DB)
         self.c = self.conn.cursor()
-        for t in ("vod_outbox", "vod_transcode_job", "vod_media_asset", "transcode_job", "video_asset",
-                  "asset_rendition", "episode", "drama", "vod_output_prefix", "vod_content_key", "content_key"):
+        for t in (
+            "vod_outbox",
+            "vod_transcode_job",
+            "vod_media_asset",
+            "transcode_job",
+            "video_asset",
+            "asset_rendition",
+            "episode",
+            "drama",
+            "vod_output_prefix",
+            "vod_content_key",
+            "content_key",
+        ):
             self.c.execute(f"DELETE FROM {t}")
 
     def tearDown(self):
         self.conn.close()
 
     def core_job(self, status="PENDING", asset_status="UPLOADED", **cols):
-        self.c.execute("INSERT INTO vod_media_asset(tenant_id, status, source_bucket, source_key) "
-                       "VALUES (1, %s, 'vod-source', 'raw/t1/x/source.mp4')", (asset_status,))
+        self.c.execute(
+            "INSERT INTO vod_media_asset(tenant_id, status, source_bucket, source_key) "
+            "VALUES (1, %s, 'vod-source', 'raw/t1/x/source.mp4')",
+            (asset_status,),
+        )
         asset_id = self.c.lastrowid
-        self.c.execute("INSERT INTO vod_transcode_job(tenant_id, asset_id, profile, status) VALUES (1,%s,'ladder_v1',%s)",
-                       (asset_id, status))
+        self.c.execute(
+            "INSERT INTO vod_transcode_job(tenant_id, asset_id, profile, status) VALUES (1,%s,'ladder_v1',%s)",
+            (asset_id, status),
+        )
         job_id = self.c.lastrowid
         for k, v in cols.items():
             self.c.execute(f"UPDATE vod_transcode_job SET {k}=%s WHERE id=%s", (v, job_id))
@@ -118,8 +144,11 @@ class Base(unittest.TestCase):
         drama_id = self.c.lastrowid
         self.c.execute("INSERT INTO episode(drama_id, ep_no, title) VALUES (%s, 1, 'e')", (drama_id,))
         episode_id = self.c.lastrowid
-        self.c.execute("INSERT INTO video_asset(episode_id, source_bucket, source_key, status) "
-                       "VALUES (%s, 'vod-source', 'raw/x/source.mp4', 'UPLOADED')", (episode_id,))
+        self.c.execute(
+            "INSERT INTO video_asset(episode_id, source_bucket, source_key, status) "
+            "VALUES (%s, 'vod-source', 'raw/x/source.mp4', 'UPLOADED')",
+            (episode_id,),
+        )
         asset_id = self.c.lastrowid
         self.c.execute("INSERT INTO transcode_job(asset_id) VALUES (%s)", (asset_id,))
         return self.c.lastrowid, asset_id, episode_id
@@ -155,9 +184,14 @@ class AffectedRowsSemantics(Base):
         v = self.job(job_id)["claim_version"]
         self.c.execute("UPDATE vod_transcode_job SET locked_until='2030-01-01 00:00:00' WHERE id=%s", (job_id,))
         # 同一个值再写一次：PyMySQL 返回 0，正是续租在同一秒内的情况
-        self.assertEqual(self.c.execute(
-            "UPDATE vod_transcode_job SET locked_until='2030-01-01 00:00:00' WHERE id=%s AND claim_version=%s "
-            "AND status='RUNNING'", (job_id, v)), 0)
+        self.assertEqual(
+            self.c.execute(
+                "UPDATE vod_transcode_job SET locked_until='2030-01-01 00:00:00' WHERE id=%s AND claim_version=%s "
+                "AND status='RUNNING'",
+                (job_id, v),
+            ),
+            0,
+        )
         self.assertTrue(fencing.renew_lease(self.c, "core", job_id, v, 60))
         self.assertTrue(fencing.renew_lease(self.c, "core", job_id, v, 60))  # 紧接着再续，大概率同一秒
         self.assertFalse(fencing.renew_lease(self.c, "core", job_id, v - 1, 60))
@@ -181,8 +215,9 @@ class ClaimAndLease(Base):
         job_id, _ = self.core_job()
         self.c.execute("UPDATE vod_transcode_job SET updated_at=NOW() - INTERVAL 1 HOUR WHERE id=%s", (job_id,))
         fencing.claim(self.c, "core", job_id, "w1", 60)
-        self.c.execute("SELECT TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age FROM vod_transcode_job WHERE id=%s",
-                       (job_id,))
+        self.c.execute(
+            "SELECT TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age FROM vod_transcode_job WHERE id=%s", (job_id,)
+        )
         self.assertLess(self.c.fetchone()["age"], 60)
 
     def test_legacy_claim_works_without_core_columns(self):
@@ -223,16 +258,20 @@ class StaleClaimCannotWrite(Base):
         self.assertFalse(fencing.apply_failure(self.c, origin, asset_id, job_id, old, changed, True))
         # 旧 worker 成功提交：任务不 SUCCEEDED、资产不 READY
         self.conn.begin()
-        ok = fencing.commit_success(self.c, origin, job_id, old, asset_id, "p/", 1000, 720, 1280,
-                                    [("720p", 720, 1280, 2500)], episode_id)
+        ok = fencing.commit_success(
+            self.c, origin, job_id, old, asset_id, "p/", 1000, 720, 1280, [("720p", 720, 1280, 2500)], episode_id
+        )
         self.assertFalse(ok)
         self.conn.rollback()
         self.assertEqual(self.job(job_id, job_table)["status"], "RUNNING")
         self.assertEqual(self.asset_status(asset_id, asset_table), "TRANSCODING")
         # 当前持有者正常提交
         self.conn.begin()
-        self.assertTrue(fencing.commit_success(self.c, origin, job_id, new, asset_id, "p/", 1000, 720, 1280,
-                                               [("720p", 720, 1280, 2500)], episode_id))
+        self.assertTrue(
+            fencing.commit_success(
+                self.c, origin, job_id, new, asset_id, "p/", 1000, 720, 1280, [("720p", 720, 1280, 2500)], episode_id
+            )
+        )
         self.conn.commit()
         self.assertEqual(self.job(job_id, job_table)["status"], "SUCCEEDED")
         self.assertEqual(self.asset_status(asset_id, asset_table), "READY")
@@ -250,9 +289,11 @@ class StaleClaimCannotWrite(Base):
         job_id, asset_id = self.core_job(asset_status="TRANSCODING")
         fencing.claim(self.c, "core", job_id, "w1", 60)
         v = self.job(job_id)["claim_version"]
-        raw = self.c.execute("UPDATE vod_media_asset a JOIN vod_transcode_job j ON j.asset_id=a.id "
-                             "SET a.status='TRANSCODING' WHERE a.id=%s AND j.id=%s AND j.claim_version=%s",
-                             (asset_id, job_id, v))
+        raw = self.c.execute(
+            "UPDATE vod_media_asset a JOIN vod_transcode_job j ON j.asset_id=a.id "
+            "SET a.status='TRANSCODING' WHERE a.id=%s AND j.id=%s AND j.claim_version=%s",
+            (asset_id, job_id, v),
+        )
         self.assertEqual(raw, 0)  # 值没变：PyMySQL 返回 0
         self.assertEqual(fencing.update_asset_status(self.c, "core", asset_id, job_id, v, "TRANSCODING"), 1)
         self.assertEqual(fencing.update_asset_status(self.c, "core", asset_id, job_id, v - 1, "TRANSCODING"), 0)
@@ -264,8 +305,9 @@ class StaleClaimCannotWrite(Base):
         self.assertEqual(fencing.record_failure(self.c, "core", job_id, v, False, "boom", "STORAGE_ERROR", 2500), 1)
         row = self.job(job_id)
         self.assertEqual((row["status"], row["error_code"], row["locked_until"]), ("RETRYING", "STORAGE_ERROR", None))
-        self.c.execute("SELECT TIMESTAMPDIFF(SECOND, NOW(), next_attempt_at) AS d FROM vod_transcode_job WHERE id=%s",
-                       (job_id,))
+        self.c.execute(
+            "SELECT TIMESTAMPDIFF(SECOND, NOW(), next_attempt_at) AS d FROM vod_transcode_job WHERE id=%s", (job_id,)
+        )
         self.assertTrue(1 <= self.c.fetchone()["d"] <= 3)
 
 
@@ -355,7 +397,9 @@ class ReleaseLease(Base):
             job_id, asset_id, episode_id = self.legacy_job()
         self.assertTrue(fencing.claim(self.c, origin, job_id, "stopping", 1800))  # 长租约：不放弃就要等 30 分钟
         old = self.job(job_id, table)
-        self.assertEqual(fencing.update_asset_status(self.c, origin, asset_id, job_id, old["claim_version"], "TRANSCODING"), 1)
+        self.assertEqual(
+            fencing.update_asset_status(self.c, origin, asset_id, job_id, old["claim_version"], "TRANSCODING"), 1
+        )
         self.assertFalse(fencing.release_lease(self.c, origin, job_id, old["claim_version"] - 1), "版本不对不能放")
         self.assertTrue(fencing.release_lease(self.c, origin, job_id, old["claim_version"]))
         after = self.job(job_id, table)
@@ -370,20 +414,38 @@ class ReleaseLease(Base):
         self.assertEqual(fencing.update_asset_status(self.c, origin, asset_id, job_id, v_old, "FAILED"), 0)
         self.assertEqual(fencing.record_failure(self.c, origin, job_id, v_old, True, "late", "TIMEOUT"), 0)
         self.conn.begin()
-        self.assertFalse(fencing.commit_success(self.c, origin, job_id, v_old, asset_id, "p/", 1000, 720, 1280,
-                                                [("720p", 720, 1280, 2500)], episode_id))
+        self.assertFalse(
+            fencing.commit_success(
+                self.c, origin, job_id, v_old, asset_id, "p/", 1000, 720, 1280, [("720p", 720, 1280, 2500)], episode_id
+            )
+        )
         self.conn.rollback()
         self.assertFalse(fencing.release_lease(self.c, origin, job_id, v_old))
         # 别的 worker 立即领到（租约原本还有约 30 分钟）
         self.assertTrue(fencing.claim(self.c, origin, job_id, "other", 1800))
         new = self.job(job_id, table)
-        self.assertEqual((new["status"], new["claim_version"], new["attempts"], new["worker_id"]),
-                         ("RUNNING", v_old + 2, old["attempts"], "other"))
+        self.assertEqual(
+            (new["status"], new["claim_version"], new["attempts"], new["worker_id"]),
+            ("RUNNING", v_old + 2, old["attempts"], "other"),
+        )
         if origin == "core":
             output_prefix.insert_writing(self.c, asset_id, job_id, new["claim_version"], "p/")
         self.conn.begin()
-        self.assertTrue(fencing.commit_success(self.c, origin, job_id, new["claim_version"], asset_id, "p/", 1000, 720,
-                                               1280, [("720p", 720, 1280, 2500)], episode_id))
+        self.assertTrue(
+            fencing.commit_success(
+                self.c,
+                origin,
+                job_id,
+                new["claim_version"],
+                asset_id,
+                "p/",
+                1000,
+                720,
+                1280,
+                [("720p", 720, 1280, 2500)],
+                episode_id,
+            )
+        )
         self.conn.commit()
         self.assertEqual(self.job(job_id, table)["status"], "SUCCEEDED")
 
@@ -419,21 +481,31 @@ class Sweeper(Base):
         retry_due, _ = self.core_job("RETRYING")
         retry_wait, _ = self.core_job("RETRYING")
         cancelled, _ = self.core_job("CANCELLED")
-        self.c.execute("UPDATE vod_transcode_job SET updated_at=NOW() - INTERVAL 10 MINUTE WHERE id IN (%s,%s)",
-                       (stale_pending, cancelled))
+        self.c.execute(
+            "UPDATE vod_transcode_job SET updated_at=NOW() - INTERVAL 10 MINUTE WHERE id IN (%s,%s)",
+            (stale_pending, cancelled),
+        )
         self.expire_lease(expired)
-        self.c.execute("UPDATE vod_transcode_job SET next_attempt_at=NOW() - INTERVAL 10 MINUTE WHERE id=%s",
-                       (retry_due,))
-        self.c.execute("UPDATE vod_transcode_job SET next_attempt_at=NOW() + INTERVAL 10 MINUTE WHERE id=%s",
-                       (retry_wait,))
+        self.c.execute(
+            "UPDATE vod_transcode_job SET next_attempt_at=NOW() - INTERVAL 10 MINUTE WHERE id=%s", (retry_due,)
+        )
+        self.c.execute(
+            "UPDATE vod_transcode_job SET next_attempt_at=NOW() + INTERVAL 10 MINUTE WHERE id=%s", (retry_wait,)
+        )
         ids = {r["id"] for r in fencing.due_jobs(self.c, "core", 120)}
         self.assertEqual(ids, {stale_pending, expired, retry_due})
 
 
 class DlqReplay(Base):
     def test_replay_resets_failed_core_job(self):
-        job_id, asset_id = self.core_job("FAILED", asset_status="FAILED", attempts=3, claim_version=4,
-                                         error_code="NO_VIDEO_STREAM", last_error="no video stream")
+        job_id, asset_id = self.core_job(
+            "FAILED",
+            asset_status="FAILED",
+            attempts=3,
+            claim_version=4,
+            error_code="NO_VIDEO_STREAM",
+            last_error="no video stream",
+        )
 
         def message(j, a, t):
             return {"schema_version": 1, "job_id": j, "asset_id": a, "trace_id": t}
@@ -442,8 +514,10 @@ class DlqReplay(Base):
         outbox_id = replay_job(tx, job_id, message)
         tx.close()
         row = self.job(job_id)
-        self.assertEqual((row["status"], row["attempts"], row["claim_version"], row["error_code"], row["last_error"]),
-                         ("PENDING", 0, 5, None, None))
+        self.assertEqual(
+            (row["status"], row["attempts"], row["claim_version"], row["error_code"], row["last_error"]),
+            ("PENDING", 0, 5, None, None),
+        )
         self.assertEqual(self.asset_status(asset_id), "UPLOADED")
         self.c.execute("SELECT status, payload FROM vod_outbox WHERE id=%s", (outbox_id,))
         out = self.c.fetchone()
@@ -477,7 +551,7 @@ class TranscodingLockOrder(Base):
             try:
                 with other.cursor() as oc:
                     other.begin()
-                    result["job"] = oc.execute(CANCEL_SQL, (job_id, 1))   # 等 Worker 释放任务行锁
+                    result["job"] = oc.execute(CANCEL_SQL, (job_id, 1))  # 等 Worker 释放任务行锁
                     oc.execute(CANCEL_ASSET_SQL, (asset_id, 1))
                     oc.execute(CANCEL_PREFIX_SQL, (job_id,))
                 other.commit()
@@ -509,7 +583,7 @@ class TranscodingLockOrder(Base):
         canceller = connect(DB, autocommit=False)
         cc = canceller.cursor()
         canceller.begin()
-        self.assertEqual(cc.execute(CANCEL_SQL, (job_id, 1)), 1)   # 取消事务先拿到任务行锁
+        self.assertEqual(cc.execute(CANCEL_SQL, (job_id, 1)), 1)  # 取消事务先拿到任务行锁
         result = {}
 
         def transcoding():
@@ -584,7 +658,7 @@ class OutputPrefixLifecycle(Base):
         v = self.job(job_id)["claim_version"]
         p = f"assets/v1/{asset_id}/{job_id}-{v}/"
         output_prefix.insert_writing(self.c, asset_id, job_id, v, p)
-        output_prefix.discard(self.c, p)                       # 已判为垃圾（可能正在被删）
+        output_prefix.discard(self.c, p)  # 已判为垃圾（可能正在被删）
         self.conn.begin()
         self.assertFalse(fencing.commit_success(self.c, "core", job_id, v, asset_id, p, 1, 2, 2))
         self.conn.rollback()
@@ -598,14 +672,16 @@ class OutputPrefixLifecycle(Base):
         running, a1 = self.core_job()
         fencing.claim(self.c, "core", running, "w", 60)
         v = self.job(running)["claim_version"]
-        output_prefix.insert_writing(self.c, a1, running, v, f"assets/v1/{a1}/{running}-{v}/")        # 在跑：保留
+        output_prefix.insert_writing(self.c, a1, running, v, f"assets/v1/{a1}/{running}-{v}/")  # 在跑：保留
         output_prefix.insert_writing(self.c, a1, running, v - 1, f"assets/v1/{a1}/{running}-{v - 1}/")  # 被接手：垃圾
         failed, a2 = self.core_job("FAILED", "FAILED")
-        output_prefix.insert_writing(self.c, a2, failed, 0, f"assets/v1/{a2}/{failed}-0/")              # 终态：垃圾
-        output_prefix.insert_writing(self.c, a2, 999999, 1, f"assets/v1/{a2}/999999-1/")                  # 任务不存在：垃圾
+        output_prefix.insert_writing(self.c, a2, failed, 0, f"assets/v1/{a2}/{failed}-0/")  # 终态：垃圾
+        output_prefix.insert_writing(self.c, a2, 999999, 1, f"assets/v1/{a2}/999999-1/")  # 任务不存在：垃圾
         output_gc.promote_stale_writing(self.c)
-        self.assertEqual(self.prefixes(a1), {f"assets/v1/{a1}/{running}-{v}/": "WRITING",
-                                             f"assets/v1/{a1}/{running}-{v - 1}/": "GARBAGE"})
+        self.assertEqual(
+            self.prefixes(a1),
+            {f"assets/v1/{a1}/{running}-{v}/": "WRITING", f"assets/v1/{a1}/{running}-{v - 1}/": "GARBAGE"},
+        )
         self.assertEqual(set(self.prefixes(a2).values()), {"GARBAGE"})
 
     def test_cancel_marks_writing_garbage_and_gc_respects_grace_and_current_prefix(self):
@@ -617,7 +693,7 @@ class OutputPrefixLifecycle(Base):
         self.c.execute(CANCEL_SQL, (job_id, 1))
         self.c.execute(CANCEL_PREFIX_SQL, (job_id,))
         self.assertEqual(self.prefixes(asset_id)[p], "GARBAGE")
-        self.assertEqual(output_gc.due_garbage(self.c, 3600, 10), [])           # 宽限期内不删
+        self.assertEqual(output_gc.due_garbage(self.c, 3600, 10), [])  # 宽限期内不删
         self.c.execute("UPDATE vod_output_prefix SET updated_at=NOW() - INTERVAL 2 HOUR WHERE prefix=%s", (p,))
         due = output_gc.due_garbage(self.c, 3600, 10)
         self.assertEqual([r["prefix"] for r in due], [p])
@@ -669,7 +745,7 @@ class GcLockOrder(Base):
         fencing.claim(self.c, "core", job_id, "new", 60)
         v = self.job(job_id)["claim_version"]
         old_p, cur_p = f"assets/v1/{asset_id}/{job_id}-{v - 1}/", f"assets/v1/{asset_id}/{job_id}-{v}/"
-        output_prefix.insert_writing(self.c, asset_id, job_id, v - 1, old_p)   # 过时的写入方：清理要处理它
+        output_prefix.insert_writing(self.c, asset_id, job_id, v - 1, old_p)  # 过时的写入方：清理要处理它
         output_prefix.insert_writing(self.c, asset_id, job_id, v, cur_p)
         return job_id, asset_id, v, old_p, cur_p
 
@@ -746,8 +822,10 @@ class Phase5Retranscode(Base):
         self.c.execute("DELETE FROM vod_transcode_template WHERE tenant_id <> 0")
 
     def events(self, job_id):
-        self.c.execute("SELECT event_type, claim_version, error_code, status FROM vod_webhook_event WHERE job_id=%s ORDER BY id",
-                       (job_id,))
+        self.c.execute(
+            "SELECT event_type, claim_version, error_code, status FROM vod_webhook_event WHERE job_id=%s ORDER BY id",
+            (job_id,),
+        )
         return self.c.fetchall()
 
     def run_success(self, job_id, asset_id):
@@ -803,8 +881,10 @@ class Phase5Retranscode(Base):
         self.c.execute("SELECT hls_prefix FROM vod_media_asset WHERE id=%s", (asset_id,))
         self.assertEqual(self.c.fetchone()["hls_prefix"], p1)
         failed = self.events(job_id)[-1]
-        self.assertEqual((failed["event_type"], failed["error_code"], failed["status"]),
-                         ("transcode.failed", "NO_VIDEO_STREAM", "PENDING"))
+        self.assertEqual(
+            (failed["event_type"], failed["error_code"], failed["status"]),
+            ("transcode.failed", "NO_VIDEO_STREAM", "PENDING"),
+        )
         # 非 READY 资产照旧变 FAILED；重试（RETRYING）不记事件
         j2, a2 = self.core_job()
         fencing.claim(self.c, "core", j2, "w", 60)
@@ -830,7 +910,9 @@ class Phase5Retranscode(Base):
         v = self.job(job_id)["claim_version"]
         self.c.execute(CANCEL_SQL, (job_id, 1))
         self.conn.begin()
-        self.assertFalse(fencing.commit_success(self.c, "core", job_id, v, asset_id, f"assets/v1/{asset_id}/{job_id}-{v}/", 1, 2, 2))
+        self.assertFalse(
+            fencing.commit_success(self.c, "core", job_id, v, asset_id, f"assets/v1/{asset_id}/{job_id}-{v}/", 1, 2, 2)
+        )
         self.conn.rollback()
         self.assertEqual(self.events(job_id), ())
 
@@ -839,9 +921,13 @@ class Phase5Retranscode(Base):
         ladder, audio = transcode_template.load(self.c, job_id)
         self.assertEqual(ladder, transcode_template.DEFAULT_LADDER)
         self.assertEqual(audio, 96)
-        self.c.execute("INSERT INTO vod_transcode_template(tenant_id, name, ladder_json, audio_kbps) "
-                       "VALUES (1, 'mobile', '[[\"360p\",360,500],[\"540p\",540,900]]', 64)")
-        self.c.execute("UPDATE vod_transcode_job SET template_id=%s, profile='mobile' WHERE id=%s", (self.c.lastrowid, job_id))
+        self.c.execute(
+            "INSERT INTO vod_transcode_template(tenant_id, name, ladder_json, audio_kbps) "
+            "VALUES (1, 'mobile', '[[\"360p\",360,500],[\"540p\",540,900]]', 64)"
+        )
+        self.c.execute(
+            "UPDATE vod_transcode_job SET template_id=%s, profile='mobile' WHERE id=%s", (self.c.lastrowid, job_id)
+        )
         ladder, audio = transcode_template.load(self.c, job_id)
         self.assertEqual(ladder, [("540p", 540, 900), ("360p", 360, 500)])
         self.assertEqual(audio, 64)
@@ -862,15 +948,29 @@ class Phase6Poster(Base):
         prefix = f"assets/v1/{asset_id}/{job_id}-{v}/"
         output_prefix.insert_writing(self.c, asset_id, job_id, v, prefix)
         self.conn.begin()
-        self.assertTrue(fencing.commit_success(self.c, "core", job_id, v, asset_id, prefix, 1000, 720, 1280,
-                                               poster_key=prefix + "poster.jpg" if poster else None))
+        self.assertTrue(
+            fencing.commit_success(
+                self.c,
+                "core",
+                job_id,
+                v,
+                asset_id,
+                prefix,
+                1000,
+                720,
+                1280,
+                poster_key=prefix + "poster.jpg" if poster else None,
+            )
+        )
         self.conn.commit()
         return prefix
 
     def test_poster_follows_active_prefix(self):
         job_id, asset_id = self.core_job()
         p1 = self.succeed(job_id, asset_id)
-        self.assertEqual(self.asset_cols(asset_id), {"status": "READY", "hls_prefix": p1, "poster_key": p1 + "poster.jpg"})
+        self.assertEqual(
+            self.asset_cols(asset_id), {"status": "READY", "hls_prefix": p1, "poster_key": p1 + "poster.jpg"}
+        )
         self.c.execute(RESET_SQL, (None, job_id, "SUCCEEDED"))
         p2 = self.succeed(job_id, asset_id)
         self.assertEqual(self.asset_cols(asset_id)["poster_key"], p2 + "poster.jpg")
@@ -888,7 +988,9 @@ class Phase6Poster(Base):
         self.c.execute("UPDATE vod_transcode_job SET claim_version=claim_version+1 WHERE id=%s", (job_id,))
         p = f"assets/v1/{asset_id}/{job_id}-{v}/"
         self.conn.begin()
-        self.assertFalse(fencing.commit_success(self.c, "core", job_id, v, asset_id, p, 1, 2, 2, poster_key=p + "poster.jpg"))
+        self.assertFalse(
+            fencing.commit_success(self.c, "core", job_id, v, asset_id, p, 1, 2, 2, poster_key=p + "poster.jpg")
+        )
         self.conn.rollback()
         self.assertIsNone(self.asset_cols(asset_id)["poster_key"])
 
@@ -897,7 +999,7 @@ class ContentKeys(Base):
     def test_core_and_legacy_keys_do_not_collide(self):
         store = PlaintextKeyStore()
         core = store.get_or_create(self.c, "core", 5)
-        legacy = store.get_or_create(self.c, "legacy", 5)   # 同一个数字 id，两套资产
+        legacy = store.get_or_create(self.c, "legacy", 5)  # 同一个数字 id，两套资产
         self.assertNotEqual(core["key_hex"], legacy["key_hex"])
         self.assertEqual(store.get_or_create(self.c, "core", 5), core)  # 重试复用同一把 key
         self.c.execute("SELECT COUNT(*) AS n FROM vod_content_key")

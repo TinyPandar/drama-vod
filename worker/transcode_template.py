@@ -3,6 +3,7 @@
 template_id 有值用它；为空（Phase 5 之前建的任务、complete 建的默认任务）按 profile 找系统模板（tenant_id=0）；
 都没有就用内置梯队——和 Phase 0 冻结、V12 种子的 ladder_v1 一样。旧 Demo 不走这里，仍用 worker.LADDER。
 """
+
 import json
 
 from retry_policy import TEMPLATE_INVALID, JobError
@@ -11,11 +12,13 @@ from retry_policy import TEMPLATE_INVALID, JobError
 DEFAULT_LADDER = [("720p", 720, 2500), ("540p", 540, 1200), ("360p", 360, 600)]
 DEFAULT_AUDIO_KBPS = 96
 
-SQL = ("SELECT COALESCE(t.ladder_json, s.ladder_json) AS ladder_json, COALESCE(t.audio_kbps, s.audio_kbps) AS audio_kbps "
-       "FROM vod_transcode_job j "
-       "LEFT JOIN vod_transcode_template t ON t.id = j.template_id "
-       "LEFT JOIN vod_transcode_template s ON s.tenant_id = 0 AND s.name = j.profile "
-       "WHERE j.id=%s")
+SQL = (
+    "SELECT COALESCE(t.ladder_json, s.ladder_json) AS ladder_json, COALESCE(t.audio_kbps, s.audio_kbps) AS audio_kbps "
+    "FROM vod_transcode_job j "
+    "LEFT JOIN vod_transcode_template t ON t.id = j.template_id "
+    "LEFT JOIN vod_transcode_template s ON s.tenant_id = 0 AND s.name = j.profile "
+    "WHERE j.id=%s"
+)
 
 
 def parse_ladder(raw):

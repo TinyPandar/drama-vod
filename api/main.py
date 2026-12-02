@@ -25,6 +25,7 @@
   play / vod-play                            一律经视频云签 Core 播放 token；还没迁移的旧资产暂时走旧链路
 旧的 /keys/{id}、/api/playback/{asset}/…、/hls/ 只为切换前已经发出的旧地址保留，新的播放不再产生它们。
 """
+
 import base64, hashlib, hmac, json, os, re, threading, time
 from urllib.parse import quote
 
@@ -75,8 +76,7 @@ async def metrics_mw(request: Request, call_next):
     t0 = time.perf_counter()
     resp = await call_next(request)
     route = request.scope.get("route")
-    HTTP_LAT.labels(request.method, getattr(route, "path", "other"), resp.status_code).observe(
-        time.perf_counter() - t0)
+    HTTP_LAT.labels(request.method, getattr(route, "path", "other"), resp.status_code).observe(time.perf_counter() - t0)
     return resp
 
 
@@ -91,8 +91,7 @@ def healthz():
 
 
 @app.get("/internal/origin/{scope}/{asset_id}/{file_path:path}")
-def internal_origin(scope: str, asset_id: str, file_path: str,
-                    x_origin_secret: str | None = Header(default=None)):
+def internal_origin(scope: str, asset_id: str, file_path: str, x_origin_secret: str | None = Header(default=None)):
     """只给 Nginx 回源。对象存储不再匿名可读。"""
     if not x_origin_secret or not hmac.compare_digest(x_origin_secret.encode(), ORIGIN_SECRET.encode()):
         raise HTTPException(403, "origin denied")
@@ -124,9 +123,16 @@ def internal_origin(scope: str, asset_id: str, file_path: str,
 def check_secrets():
     """非 dev 下弱密钥直接让 startup 失败（uvicorn 退出）；dev 只警告。"""
     secret_guard.check_secrets(
-        {"ORIGIN_SECRET": ORIGIN_SECRET, "HLS_SECRET": HLS_SECRET, "TOKEN_SECRET": TOKEN_SECRET.decode(),
-         "DEMO_SESSION_SECRET": DEMO_SESSION_SECRET},
-        VOD_ENV, MIN_SECRET_LENGTH, warn=lambda msg: log("weak_secrets", detail=msg))
+        {
+            "ORIGIN_SECRET": ORIGIN_SECRET,
+            "HLS_SECRET": HLS_SECRET,
+            "TOKEN_SECRET": TOKEN_SECRET.decode(),
+            "DEMO_SESSION_SECRET": DEMO_SESSION_SECRET,
+        },
+        VOD_ENV,
+        MIN_SECRET_LENGTH,
+        warn=lambda msg: log("weak_secrets", detail=msg),
+    )
 
 
 @app.on_event("startup")
@@ -143,6 +149,7 @@ def startup():
             s3_internal.delete_bucket_policy(Bucket=HLS_BUCKET)
         except Exception:
             pass
+
     wait_for("minio", ensure_buckets)
     wait_for("mysql", lambda: db().close())
     wait_for("mysql", ensure_vod_link_table)
@@ -155,10 +162,12 @@ def startup():
 def ensure_vod_link_table():
     conn = db()
     with conn.cursor() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS episode_vod_link ("
-                  "episode_id BIGINT PRIMARY KEY, vod_asset_id BIGINT NOT NULL, "
-                  "vod_session_id BIGINT NOT NULL, "
-                  "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS episode_vod_link ("
+            "episode_id BIGINT PRIMARY KEY, vod_asset_id BIGINT NOT NULL, "
+            "vod_session_id BIGINT NOT NULL, "
+            "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        )
     conn.close()
 
 
@@ -192,14 +201,18 @@ def ensure_demo_schema():
     with conn.cursor() as c:
         for ddl in DEMO_TABLES:
             c.execute(ddl)
-        c.execute("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'episode'")
+        c.execute(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'episode'"
+        )
         have = {row["COLUMN_NAME"].lower() for row in c.fetchall()}
         for name, ddl in EPISODE_COLUMNS.items():
             if name not in have:
                 c.execute(f"ALTER TABLE episode ADD COLUMN {name} {ddl}")
         # 路线 C 之前经 vod-upload 接上的 Core 资产（episode_vod_link）补进对账表，由对账线程决定是否切换。
-        c.execute("INSERT IGNORE INTO episode_core_upload(core_asset_id, episode_id, core_session_id, source) "
-                  "SELECT vod_asset_id, episode_id, vod_session_id, 'link' FROM episode_vod_link")
+        c.execute(
+            "INSERT IGNORE INTO episode_core_upload(core_asset_id, episode_id, core_session_id, source) "
+            "SELECT vod_asset_id, episode_id, vod_session_id, 'link' FROM episode_vod_link"
+        )
     conn.close()
 
 
@@ -210,8 +223,11 @@ CORE_SYNC = Counter("demo_core_sync_total", "episode/core asset reconciliation",
 def pending_core_uploads(limit=50):
     conn = db()
     with conn.cursor() as c:
-        c.execute("SELECT core_asset_id, episode_id FROM episode_core_upload WHERE status='PENDING' "
-                  "ORDER BY core_asset_id LIMIT %s", (int(limit),))
+        c.execute(
+            "SELECT core_asset_id, episode_id FROM episode_core_upload WHERE status='PENDING' "
+            "ORDER BY core_asset_id LIMIT %s",
+            (int(limit),),
+        )
         rows = c.fetchall()
     conn.close()
     return rows
@@ -220,8 +236,10 @@ def pending_core_uploads(limit=50):
 def mark_core_upload(core_asset_id, status):
     conn = db()
     with conn.cursor() as c:
-        c.execute("UPDATE episode_core_upload SET status=%s WHERE core_asset_id=%s AND status='PENDING'",
-                  (status, core_asset_id))
+        c.execute(
+            "UPDATE episode_core_upload SET status=%s WHERE core_asset_id=%s AND status='PENDING'",
+            (status, core_asset_id),
+        )
     conn.close()
 
 
@@ -233,9 +251,12 @@ def switch_episode(episode_id, core_asset_id, duration_ms):
         changed = c.execute(
             "UPDATE episode SET core_asset_id=%s, duration_ms=%s, status='READY' "
             "WHERE id=%s AND (core_asset_id IS NULL OR core_asset_id < %s)",
-            (core_asset_id, duration_ms, episode_id, core_asset_id))
-        c.execute("UPDATE episode_core_upload SET status=%s WHERE core_asset_id=%s",
-                  ("SWITCHED" if changed else "SUPERSEDED", core_asset_id))
+            (core_asset_id, duration_ms, episode_id, core_asset_id),
+        )
+        c.execute(
+            "UPDATE episode_core_upload SET status=%s WHERE core_asset_id=%s",
+            ("SWITCHED" if changed else "SUPERSEDED", core_asset_id),
+        )
     conn.close()
     r.delete(f"ep:{episode_id}")
     return bool(changed)
@@ -250,7 +271,11 @@ def sync_core_upload(row):
     elif status != 200:
         result = "core_error"
     elif payload.get("status") == "READY":
-        result = "switched" if switch_episode(row["episode_id"], row["core_asset_id"], payload.get("duration_ms")) else "superseded"
+        result = (
+            "switched"
+            if switch_episode(row["episode_id"], row["core_asset_id"], payload.get("duration_ms"))
+            else "superseded"
+        )
     elif payload.get("status") in ("FAILED", "CANCELLED"):
         mark_core_upload(row["core_asset_id"], "FAILED")
         result = "failed"
@@ -290,9 +315,11 @@ def flush_play_counts():
         for key in r.scan_iter("play:cnt:*"):
             delta = r.getdel(key)
             if delta:
-                c.execute("INSERT INTO episode_play_stat(episode_id, play_count) VALUES(%s,%s) "
-                          "ON DUPLICATE KEY UPDATE play_count = play_count + VALUES(play_count)",
-                          (int(key.rsplit(":", 1)[1]), int(delta)))
+                c.execute(
+                    "INSERT INTO episode_play_stat(episode_id, play_count) VALUES(%s,%s) "
+                    "ON DUPLICATE KEY UPDATE play_count = play_count + VALUES(play_count)",
+                    (int(key.rsplit(":", 1)[1]), int(delta)),
+                )
                 n += 1
     conn.close()
     return n
@@ -324,11 +351,15 @@ def create_drama(body: DramaIn):
 def create_episode(drama_id: int, body: EpisodeIn):
     conn = db()
     with conn.cursor() as c:
-        c.execute("INSERT INTO episode(drama_id, ep_no, title, is_paid, price_coins) VALUES(%s,%s,%s,%s,%s)",
-                  (drama_id, body.ep_no, body.title, int(body.is_paid), body.price_coins))
+        c.execute(
+            "INSERT INTO episode(drama_id, ep_no, title, is_paid, price_coins) VALUES(%s,%s,%s,%s,%s)",
+            (drama_id, body.ep_no, body.title, int(body.is_paid), body.price_coins),
+        )
         eid = c.lastrowid
-        c.execute("UPDATE drama SET total_episodes = (SELECT COUNT(*) FROM episode WHERE drama_id=%s) "
-                  "WHERE id=%s", (drama_id, drama_id))
+        c.execute(
+            "UPDATE drama SET total_episodes = (SELECT COUNT(*) FROM episode WHERE drama_id=%s) WHERE id=%s",
+            (drama_id, drama_id),
+        )
     conn.close()
     return {"episode_id": eid}
 
@@ -338,7 +369,9 @@ def _episode_rows(c, drama_id: int):
         "SELECT e.id, e.ep_no, e.title, e.is_paid, e.price_coins, e.asset_id, e.core_asset_id, e.status, "
         "COALESCE(e.duration_ms, a.duration_ms) AS duration_ms "
         "FROM episode e LEFT JOIN video_asset a ON a.id = e.asset_id "
-        "WHERE e.drama_id=%s ORDER BY e.ep_no", (drama_id,))
+        "WHERE e.drama_id=%s ORDER BY e.ep_no",
+        (drama_id,),
+    )
     rows = c.fetchall()
     for ep in rows:
         ep["is_paid"] = bool(ep["is_paid"])
@@ -354,7 +387,8 @@ def list_dramas():
         c.execute(
             "SELECT d.id, d.title, d.cover_key, d.total_episodes, d.status, "
             "(SELECT COUNT(*) FROM episode e WHERE e.drama_id=d.id AND e.status='READY') AS ready_episodes "
-            "FROM drama d WHERE d.status='ONLINE' ORDER BY d.id DESC")
+            "FROM drama d WHERE d.status='ONLINE' ORDER BY d.id DESC"
+        )
         rows = c.fetchall()
     conn.close()
     for row in rows:
@@ -384,7 +418,9 @@ def episode_detail(episode_id: int):
         c.execute(
             "SELECT e.id, e.drama_id, e.ep_no, e.title, e.is_paid, e.price_coins, e.asset_id, e.core_asset_id, e.status, "
             "COALESCE(e.duration_ms, a.duration_ms) AS duration_ms "
-            "FROM episode e LEFT JOIN video_asset a ON a.id = e.asset_id WHERE e.id=%s", (episode_id,))
+            "FROM episode e LEFT JOIN video_asset a ON a.id = e.asset_id WHERE e.id=%s",
+            (episode_id,),
+        )
         ep = c.fetchone()
         drama = None
         if ep:
@@ -417,14 +453,20 @@ def open_core_upload(episode_id, source="upload"):
     """为这一集在 Core 开一个 put 上传会话：付费集是加密资产；标题、标签写到 Core 资产上。记进 episode_core_upload。"""
     ep = get_episode(episode_id)
     title = f"{_drama_title(ep['drama_id'])} 第{ep['ep_no']}集 {ep.get('title') or ''}".strip()
-    status, payload = vod_client.open_upload(encrypted=bool(ep["is_paid"]), title=title,
-                                             tags=[f"drama-{ep['drama_id']}", f"episode-{episode_id}"], filename="source.mp4")
+    status, payload = vod_client.open_upload(
+        encrypted=bool(ep["is_paid"]),
+        title=title,
+        tags=[f"drama-{ep['drama_id']}", f"episode-{episode_id}"],
+        filename="source.mp4",
+    )
     if status != 200 or not payload.get("asset_id"):
         _core_error(status, payload, "vod upload failed")
     conn = db()
     with conn.cursor() as c:
-        c.execute("INSERT INTO episode_core_upload(core_asset_id, episode_id, core_session_id, source) VALUES (%s,%s,%s,%s)",
-                  (payload["asset_id"], episode_id, payload["session_id"], source))
+        c.execute(
+            "INSERT INTO episode_core_upload(core_asset_id, episode_id, core_session_id, source) VALUES (%s,%s,%s,%s)",
+            (payload["asset_id"], episode_id, payload["session_id"], source),
+        )
     conn.close()
     log("core_upload_opened", episode_id=episode_id, core_asset_id=payload["asset_id"])
     return payload
@@ -433,8 +475,10 @@ def open_core_upload(episode_id, source="upload"):
 def core_upload(core_asset_id):
     conn = db()
     with conn.cursor() as c:
-        c.execute("SELECT core_asset_id, episode_id, core_session_id, status FROM episode_core_upload WHERE core_asset_id=%s",
-                  (core_asset_id,))
+        c.execute(
+            "SELECT core_asset_id, episode_id, core_session_id, status FROM episode_core_upload WHERE core_asset_id=%s",
+            (core_asset_id,),
+        )
         row = c.fetchone()
     conn.close()
     return row
@@ -446,7 +490,9 @@ def complete_core_upload(row, trace_id=None):
         UPLOAD_DONE.labels("missing" if status == 409 else "error").inc()
         _core_error(status, payload, "vod complete failed")
     UPLOAD_DONE.labels("ok").inc()
-    log("upload_complete", asset_id=row["core_asset_id"], job_id=payload.get("job_id"), trace_id=trace_id, via="vod-api")
+    log(
+        "upload_complete", asset_id=row["core_asset_id"], job_id=payload.get("job_id"), trace_id=trace_id, via="vod-api"
+    )
     return {"asset_id": row["core_asset_id"], "job_id": payload.get("job_id"), "job_status": payload.get("job_status")}
 
 
@@ -479,22 +525,46 @@ def asset_status(asset_id: int):
         if row["status"] == "PENDING":
             sync_core_upload(row)
         jstatus, jpayload = vod_client.jobs()
-        jobs = [{"id": j["id"], "status": j["status"], "attempts": j.get("attempts"), "profile": j.get("profile")}
-                for j in (jpayload.get("jobs") or []) if j.get("asset_id") == asset_id] if jstatus == 200 else []
-        return {"asset": {"id": asset_id, "episode_id": row["episode_id"], "status": a.get("status"),
-                          "duration_ms": a.get("duration_ms"), "width": a.get("width"), "height": a.get("height"),
-                          "encrypted": 1 if a.get("encrypted") else 0, "hls_prefix": a.get("hls_prefix"), "via": "vod-api"},
-                "jobs": jobs, "renditions": []}
+        jobs = (
+            [
+                {"id": j["id"], "status": j["status"], "attempts": j.get("attempts"), "profile": j.get("profile")}
+                for j in (jpayload.get("jobs") or [])
+                if j.get("asset_id") == asset_id
+            ]
+            if jstatus == 200
+            else []
+        )
+        return {
+            "asset": {
+                "id": asset_id,
+                "episode_id": row["episode_id"],
+                "status": a.get("status"),
+                "duration_ms": a.get("duration_ms"),
+                "width": a.get("width"),
+                "height": a.get("height"),
+                "encrypted": 1 if a.get("encrypted") else 0,
+                "hls_prefix": a.get("hls_prefix"),
+                "via": "vod-api",
+            },
+            "jobs": jobs,
+            "renditions": [],
+        }
     conn = db()
     with conn.cursor() as c:
-        c.execute("SELECT id, episode_id, status, duration_ms, width, height, encrypted, hls_prefix "
-                  "FROM video_asset WHERE id=%s", (asset_id,))
+        c.execute(
+            "SELECT id, episode_id, status, duration_ms, width, height, encrypted, hls_prefix "
+            "FROM video_asset WHERE id=%s",
+            (asset_id,),
+        )
         a = c.fetchone()
-        c.execute("SELECT id, status, attempts, last_error, worker_id FROM transcode_job WHERE asset_id=%s",
-                  (asset_id,))
+        c.execute(
+            "SELECT id, status, attempts, last_error, worker_id FROM transcode_job WHERE asset_id=%s", (asset_id,)
+        )
         jobs = c.fetchall()
-        c.execute("SELECT name, width, height, video_kbps FROM asset_rendition WHERE asset_id=%s ORDER BY height DESC",
-                  (asset_id,))
+        c.execute(
+            "SELECT name, width, height, video_kbps FROM asset_rendition WHERE asset_id=%s ORDER BY height DESC",
+            (asset_id,),
+        )
         rend = c.fetchall()
     conn.close()
     if not a:
@@ -527,14 +597,18 @@ def register(body: Credentials):
     try:
         conn.begin()
         with conn.cursor() as c:
-            if not c.execute("INSERT IGNORE INTO demo_user(username, password_hash, coins) VALUES (%s,%s,%s)",
-                             (body.username, accounts.hash_password(body.password), DEMO_SIGNUP_COINS)):
+            if not c.execute(
+                "INSERT IGNORE INTO demo_user(username, password_hash, coins) VALUES (%s,%s,%s)",
+                (body.username, accounts.hash_password(body.password), DEMO_SIGNUP_COINS),
+            ):
                 conn.rollback()
                 raise HTTPException(409, "username already taken")
             uid = c.lastrowid
             if DEMO_SIGNUP_COINS:
-                c.execute("INSERT INTO coin_ledger(user_id, delta, balance, reason) VALUES (%s,%s,%s,'signup')",
-                          (uid, DEMO_SIGNUP_COINS, DEMO_SIGNUP_COINS))
+                c.execute(
+                    "INSERT INTO coin_ledger(user_id, delta, balance, reason) VALUES (%s,%s,%s,'signup')",
+                    (uid, DEMO_SIGNUP_COINS, DEMO_SIGNUP_COINS),
+                )
             c.execute("SELECT id, username, coins FROM demo_user WHERE id=%s", (uid,))
             row = c.fetchone()
         conn.commit()
@@ -548,7 +622,9 @@ def register(body: Credentials):
 def login(body: Credentials):
     fail_key = f"login:fail:{(body.username or '')[:64].lower()}"
     if int(r.get(fail_key) or 0) >= DEMO_LOGIN_MAX_FAILURES:
-        raise HTTPException(429, "too many failed logins, try again later", headers={"Retry-After": str(DEMO_LOGIN_WINDOW)})
+        raise HTTPException(
+            429, "too many failed logins, try again later", headers={"Retry-After": str(DEMO_LOGIN_WINDOW)}
+        )
     conn = db()
     with conn.cursor() as c:
         c.execute("SELECT id, username, coins, password_hash FROM demo_user WHERE username=%s", (body.username,))
@@ -635,20 +711,32 @@ def unlock(user_id: int, body: UnlockIn, authorization: str | None = Header(defa
                 conn.rollback()
                 UNLOCKS.labels("free").inc()
                 return {"ok": True, "charged": 0, "coins": int(user["coins"])}
-            if not c.execute("INSERT IGNORE INTO user_unlock(user_id, episode_id, source, order_no) VALUES (%s,%s,'PURCHASE',%s)",
-                             (uid, ep["id"], body.order_no)):
+            if not c.execute(
+                "INSERT IGNORE INTO user_unlock(user_id, episode_id, source, order_no) VALUES (%s,%s,'PURCHASE',%s)",
+                (uid, ep["id"], body.order_no),
+            ):
                 conn.rollback()
                 UNLOCKS.labels("already").inc()
                 return {"ok": True, "charged": 0, "coins": int(user["coins"])}
-            if price and not c.execute("UPDATE demo_user SET coins = coins - %s WHERE id=%s AND coins >= %s", (price, uid, price)):
+            if price and not c.execute(
+                "UPDATE demo_user SET coins = coins - %s WHERE id=%s AND coins >= %s", (price, uid, price)
+            ):
                 conn.rollback()
                 UNLOCKS.labels("insufficient").inc()
-                return JSONResponse(status_code=402, content={
-                    "detail": f"need {price} coins, have {int(user['coins'])}", "code": "insufficient_coins",
-                    "price": price, "coins": int(user["coins"])})
+                return JSONResponse(
+                    status_code=402,
+                    content={
+                        "detail": f"need {price} coins, have {int(user['coins'])}",
+                        "code": "insufficient_coins",
+                        "price": price,
+                        "coins": int(user["coins"]),
+                    },
+                )
             balance = int(user["coins"]) - price
-            c.execute("INSERT INTO coin_ledger(user_id, delta, balance, reason, episode_id, order_no) VALUES (%s,%s,%s,'unlock',%s,%s)",
-                      (uid, -price, balance, ep["id"], body.order_no))
+            c.execute(
+                "INSERT INTO coin_ledger(user_id, delta, balance, reason, episode_id, order_no) VALUES (%s,%s,%s,'unlock',%s,%s)",
+                (uid, -price, balance, ep["id"], body.order_no),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -684,8 +772,10 @@ def get_episode(episode_id: int) -> dict:
         return json.loads(cached)
     conn = db()
     with conn.cursor() as c:
-        c.execute("SELECT id, drama_id, ep_no, title, is_paid, price_coins, asset_id, core_asset_id, status FROM episode WHERE id=%s",
-                  (episode_id,))
+        c.execute(
+            "SELECT id, drama_id, ep_no, title, is_paid, price_coins, asset_id, core_asset_id, status FROM episode WHERE id=%s",
+            (episode_id,),
+        )
         ep = c.fetchone()
     conn.close()
     if not ep:
@@ -727,9 +817,15 @@ def play_info(user_id, ep: dict) -> dict:
     """旧链路（路线 C 之前的旧资产，还没迁移到 Core）的播放信息：旧签名地址 + 旧 token。"""
     exp = int(time.time()) + PLAY_URL_TTL
     PLAY_REQ.labels("legacy").inc()
-    return {"episode_id": ep["id"], "asset_id": ep["asset_id"], "encrypted": bool(ep["is_paid"]),
-            "master_url": sign_hls_path(ep["asset_id"], exp),
-            "token": make_token(user_id or 0, ep["asset_id"], exp), "expires_at": exp, "via": "legacy"}
+    return {
+        "episode_id": ep["id"],
+        "asset_id": ep["asset_id"],
+        "encrypted": bool(ep["is_paid"]),
+        "master_url": sign_hls_path(ep["asset_id"], exp),
+        "token": make_token(user_id or 0, ep["asset_id"], exp),
+        "expires_at": exp,
+        "via": "legacy",
+    }
 
 
 def core_play_info(user_id, ep: dict) -> dict:
@@ -739,10 +835,17 @@ def core_play_info(user_id, ep: dict) -> dict:
     status, payload = vod_client.playback_token(ep["core_asset_id"], ttl_seconds=PLAY_URL_TTL, viewer_id=viewer_id)
     if status != 200 or not payload.get("token") or not payload.get("master_url"):
         raise HTTPException(409 if status == 409 else 502, payload.get("detail", "vod playback failed"))
-    return {"episode_id": ep["id"], "asset_id": ep["core_asset_id"], "encrypted": bool(payload.get("encrypted")),
-            "master_url": payload["master_url"], "native_master_url": payload.get("native_master_url"),
-            "poster_url": payload.get("poster_url"), "token": payload["token"], "expires_at": payload.get("expires_at"),
-            "via": "vod-api"}
+    return {
+        "episode_id": ep["id"],
+        "asset_id": ep["core_asset_id"],
+        "encrypted": bool(payload.get("encrypted")),
+        "master_url": payload["master_url"],
+        "native_master_url": payload.get("native_master_url"),
+        "poster_url": payload.get("poster_url"),
+        "token": payload["token"],
+        "expires_at": payload.get("expires_at"),
+        "via": "vod-api",
+    }
 
 
 def playable(ep: dict) -> bool:
@@ -764,8 +867,11 @@ def vod_complete(episode_id: int):
     """完成这一集最近一次还在等待的 Core 上传。"""
     conn = db()
     with conn.cursor() as c:
-        c.execute("SELECT core_asset_id, episode_id, core_session_id, status FROM episode_core_upload "
-                  "WHERE episode_id=%s AND status='PENDING' ORDER BY core_asset_id DESC LIMIT 1", (episode_id,))
+        c.execute(
+            "SELECT core_asset_id, episode_id, core_session_id, status FROM episode_core_upload "
+            "WHERE episode_id=%s AND status='PENDING' ORDER BY core_asset_id DESC LIMIT 1",
+            (episode_id,),
+        )
         row = c.fetchone()
     conn.close()
     if not row:
@@ -839,8 +945,9 @@ def get_key(asset_id: int, authorization: str | None = Header(default=None), tok
         KEY_REQ.labels("not_found").inc()
         raise HTTPException(404)
     KEY_REQ.labels("ok").inc()
-    return Response(bytes.fromhex(row["key_hex"]), media_type="application/octet-stream",
-                    headers={"Cache-Control": "no-store"})
+    return Response(
+        bytes.fromhex(row["key_hex"]), media_type="application/octet-stream", headers={"Cache-Control": "no-store"}
+    )
 
 
 def _require_asset_token(asset_id: int, token: str) -> None:
@@ -924,8 +1031,11 @@ def stats(episode_id: int):
         c.execute("SELECT play_count FROM episode_play_stat WHERE episode_id=%s", (episode_id,))
         row = c.fetchone()
     conn.close()
-    return {"episode_id": episode_id, "flushed_to_mysql": row["play_count"] if row else 0,
-            "pending_in_redis": int(r.get(f"play:cnt:{episode_id}") or 0)}
+    return {
+        "episode_id": episode_id,
+        "flushed_to_mysql": row["play_count"] if row else 0,
+        "pending_in_redis": int(r.get(f"play:cnt:{episode_id}") or 0),
+    }
 
 
 @app.post("/api/admin/flush-play-counts")

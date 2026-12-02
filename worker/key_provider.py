@@ -3,6 +3,7 @@
 本阶段只有开发用的明文存储：旧 Demo 用 content_key（Phase 0 冻结），Core 用 vod_content_key（V10）。
 两套资产 id 是独立自增，会撞号，所以绝不能混表。换 KMS / 信封加密时替换 PlaintextKeyStore，key 接口的 16 字节不变。
 """
+
 import os
 
 KEY_TABLE = {"core": "vod_content_key", "legacy": "content_key"}
@@ -19,7 +20,9 @@ class PlaintextKeyStore:
 
     def get_or_create(self, c, origin, asset_id):
         table = KEY_TABLE[origin]
-        c.execute(f"INSERT IGNORE INTO {table}(asset_id, key_hex, iv_hex) VALUES(%s,%s,%s)",
-                  (asset_id, os.urandom(16).hex(), os.urandom(16).hex()))
+        c.execute(
+            f"INSERT IGNORE INTO {table}(asset_id, key_hex, iv_hex) VALUES(%s,%s,%s)",
+            (asset_id, os.urandom(16).hex(), os.urandom(16).hex()),
+        )
         c.execute(f"SELECT key_hex, iv_hex FROM {table} WHERE asset_id=%s", (asset_id,))
         return c.fetchone()

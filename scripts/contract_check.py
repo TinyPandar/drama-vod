@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Phase 0 契约检查。不启动 Docker。只核对仓库里的 schema 和发布代码没有分叉。"""
+
 import json, pathlib, re, sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -73,15 +74,27 @@ check("api/common.py and worker/common.py emit the same message helper", len(bod
 api = (ROOT / "api" / "main.py").read_text(encoding="utf-8")
 worker = (ROOT / "worker" / "worker.py").read_text(encoding="utf-8")
 # 路线 C：Demo 不再自己建转码任务、发 MQ 消息，上传一律经视频云（Core 用 outbox 发同一个 v1 消息）
-check("api no longer publishes transcode messages (Demo goes through Core)",
-      "publish(ch, Q_MAIN" not in api and "INSERT IGNORE INTO transcode_job" not in api)
-check("worker sweeper publishes transcode_message", "transcode_message(row[\"id\"], row[\"asset_id\"], row[\"trace_id\"])" in worker)
+check(
+    "api no longer publishes transcode messages (Demo goes through Core)",
+    "publish(ch, Q_MAIN" not in api and "INSERT IGNORE INTO transcode_job" not in api,
+)
+check(
+    "worker sweeper publishes transcode_message",
+    'transcode_message(row["id"], row["asset_id"], row["trace_id"])' in worker,
+)
 handler = worker.split("def on_message", 1)[-1].split("def sweeper", 1)[0]
-check("worker does not read schema_version", 'msg["schema_version"]' not in handler and 'msg.get("schema_version")' not in handler)
+check(
+    "worker does not read schema_version",
+    'msg["schema_version"]' not in handler and 'msg.get("schema_version")' not in handler,
+)
 
 openapi = OPENAPI.read_text(encoding="utf-8")
-for path in ("/api/episodes/{episode_id}/upload-url", "/api/assets/{asset_id}/complete",
-             "/api/episodes/{episode_id}/play", "/keys/{asset_id}"):
+for path in (
+    "/api/episodes/{episode_id}/upload-url",
+    "/api/assets/{asset_id}/complete",
+    "/api/episodes/{episode_id}/play",
+    "/keys/{asset_id}",
+):
     check(f"openapi freezes {path}", path in openapi)
 
 print(f"\n{len(errors)} failed" if errors else "\ncontract check ok")

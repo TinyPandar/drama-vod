@@ -1,5 +1,6 @@
 """把边缘回源请求收成对象键。拒绝路径穿越，避免签名过了还能读到别的对象。"""
 
+
 def object_key(scope, asset_id, file_path):
     if scope not in ("legacy", "v1"):
         raise ValueError("scope")

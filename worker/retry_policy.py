@@ -2,19 +2,20 @@
 
 error_code 只写 Core 任务（vod_transcode_job.error_code）；旧 Demo 任务按 Phase 0 契约全部按可重试处理。
 """
+
 import random
 
 # 不可重试：再跑一次结果也一样，直接 FAILED + 进死信队列
-INPUT_INVALID = "INPUT_INVALID"        # ffprobe 解析不了源文件
-NO_VIDEO_STREAM = "NO_VIDEO_STREAM"    # 源文件没有视频流
-SOURCE_MISSING = "SOURCE_MISSING"      # 源对象在对象存储里不存在（404）
+INPUT_INVALID = "INPUT_INVALID"  # ffprobe 解析不了源文件
+NO_VIDEO_STREAM = "NO_VIDEO_STREAM"  # 源文件没有视频流
+SOURCE_MISSING = "SOURCE_MISSING"  # 源对象在对象存储里不存在（404）
 TEMPLATE_INVALID = "TEMPLATE_INVALID"  # Phase 5：任务引用的转码模板参数不合法（库里被手工改坏），重跑也一样
 # 可重试：依赖或环境暂时出问题
-STORAGE_ERROR = "STORAGE_ERROR"        # 对象存储读写失败、连不上
+STORAGE_ERROR = "STORAGE_ERROR"  # 对象存储读写失败、连不上
 DB_ERROR = "DB_ERROR"
-TIMEOUT = "TIMEOUT"                    # ffprobe/ffmpeg 超过配置的超时
+TIMEOUT = "TIMEOUT"  # ffprobe/ffmpeg 超过配置的超时
 TRANSCODE_FAILED = "TRANSCODE_FAILED"  # ffmpeg 非 0 退出（可能是磁盘、内存等环境问题）
-OUTPUT_INVALID = "OUTPUT_INVALID"      # 本地 HLS 校验没过
+OUTPUT_INVALID = "OUTPUT_INVALID"  # 本地 HLS 校验没过
 IO_ERROR = "IO_ERROR"
 INTERNAL = "INTERNAL"
 
