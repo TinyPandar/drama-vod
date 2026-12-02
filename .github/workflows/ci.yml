@@ -78,6 +78,16 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
               f.write("```\n" + "\n".join(lines) + "\n```\n")
           sys.exit(1 if bad else 0)
+      - name: JaCoCo 覆盖率摘要（只报告，不设门槛）
+        # mvn test 已经生成 target/site/jacoco/；覆盖率多少都不失败，只有报告缺失（构建没接上 JaCoCo）才失败
+        run: python3 scripts/jacoco_summary.py vod-api/target/site/jacoco/jacoco.xml
+      - name: 上传 JaCoCo 报告
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vod-api-jacoco
+          path: vod-api/target/site/jacoco
+          if-no-files-found: ignore
       - name: 失败时上传 surefire 报告
         if: failure()
         uses: actions/upload-artifact@v7
