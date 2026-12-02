@@ -1,5 +1,7 @@
 # 每次 push / PR 自动跑仓库里现有的测试。不跑需要整套 Docker Compose 的脚本，
 # 不发布、不部署、不用 secrets。MySQL 口令是服务容器里的一次性测试口令，不是密钥。
+# plan/quality-ci：每个 job 末尾追加静态检查（Spotless / SpotBugs、Ruff、ESLint），命令与 README 里的本地命令相同；
+# 原有步骤不变。JaCoCo 只出报告，不按覆盖率失败。
 name: CI
 
 on:
@@ -95,6 +97,14 @@ jobs:
           name: vod-api-surefire-reports
           path: vod-api/target/surefire-reports
           if-no-files-found: ignore
+      - name: Spotless 排版检查（palantir-java-format；改正用 mvn spotless:apply）
+        if: ${{ !cancelled() }}  # 静态检查互不影响：前面一项失败，后面的照常跑，一次看全
+        working-directory: vod-api
+        run: mvn -B spotless:check
+      - name: SpotBugs（Medium 及以上；噪音规则和 baseline 见 vod-api/spotbugs-exclude.xml）
+        if: ${{ !cancelled() }}  # 静态检查互不影响：前面一项失败，后面的照常跑，一次看全
+        working-directory: vod-api
+        run: mvn -B compile spotbugs:check
 
   python:
     runs-on: ubuntu-latest
@@ -121,6 +131,7 @@ jobs:
           cache-dependency-path: |
             api/requirements.txt
             worker/requirements.txt
+            requirements-lint.txt
       - name: 安装依赖
         # pymysql 已在两个 requirements 里；httpx 是 FastAPI TestClient 需要的，
         # 缺了 test_api_playback.py 会整类跳过。test_poster.py 有一组用例用真实 ffmpeg 抽帧，
@@ -130,6 +141,7 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends ffmpeg
           ffmpeg -version | head -1
           python -m pip install -r api/requirements.txt -r worker/requirements.txt httpx==0.28.1
+          python -m pip install -r requirements-lint.txt
       - name: contract_check + scripts/test_*.py
         env:
           MYSQL_HOST: 127.0.0.1
@@ -157,6 +169,18 @@ jobs:
           done
           echo "ran $ran scripts"
           exit $status
+      - name: ruff format --check（排版；改正用 ruff format api worker scripts）
+        if: ${{ !cancelled() }}  # 静态检查互不影响：前面一项失败，后面的照常跑，一次看全
+        run: ruff format --check api worker scripts
+      - name: ruff check（E4/E7/E9/F/B/I；baseline 见 ruff.toml）
+        if: ${{ !cancelled() }}  # 静态检查互不影响：前面一项失败，后面的照常跑，一次看全
+        run: ruff check api worker scripts
+      - name: Ruff 0.17 默认规则集统计（只报告，不失败）
+        if: ${{ !cancelled() }}
+        # --isolated 不读 ruff.toml，用 Ruff 自己的默认规则集；src 等与 ruff.toml 保持一致，免得 import 分组口径不同
+        run: |
+          ruff check --isolated --config 'src = ["api", "worker", "scripts"]' --target-version py312 --line-length 120 --exit-zero --statistics api worker scripts | tee ruff-default-stats.txt
+          { echo "Ruff 0.17 默认规则集（只报告，不失败）："; echo '```'; cat ruff-default-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   console:
     runs-on: ubuntu-latest
@@ -178,3 +202,6 @@ jobs:
         run: |
           git status --porcelain --untracked-files=all -- ../nginx/html/vod-console
           test -z "$(git status --porcelain --untracked-files=all -- ../nginx/html/vod-console)"
+      - name: ESLint（npm run lint，有警告也失败）
+        if: ${{ !cancelled() }}  # 静态检查互不影响：前面一项失败，后面的照常跑，一次看全
+        run: npm run lint
