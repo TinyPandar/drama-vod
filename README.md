@@ -6,6 +6,84 @@ Docker Compose 点播系统：VOD Core 视频云（Java 21 + Spring Boot 控制�
 
 路线图见 [docs/panda-vod-roadmap.html](docs/panda-vod-roadmap.html)，旧接口兼容约定见 [docs/phase-0-contract.md](docs/phase-0-contract.md)。
 
+## 分支方案：静态质量检测（`plan/quality-ci`，进行中，2026-12-02）
+
+本分支：`plan/quality-ci`，基线 `main` = `3c730db`（`3c730dbfb7b4a37d7d67af61f20414ced51c1e61`，`plan/capacity` 已于 2026-12-02 合并）。本节只写需求，实现说明写在本节后面，不要改需求原文。决策记录见 [docs/decisions.md](docs/decisions.md) 2026-12-02 一条。
+
+> 当前状态（2026-12-02）：只有需求，没有代码改动。本轮要上的工具集已由 Frank 确认（见下）；规则怎么开门禁、格式化怎么分提交等还没拍板。不要自行合并到 `main`，不要 force-push，不要把密钥、口令写进仓库或报告。
+
+### 目标
+
+补上仓库现在缺的静态质量门禁：代码风格、明显的 bug 模式、基本 lint。这一轮不是补测试，也不扩业务功能。
+
+现有 CI（`.github/workflows/ci.yml`）已经在跑：`vod-api` 的 `mvn test`（含连 MySQL 的用例），`python` 的契约检查和 `scripts/test_*.py`，`console` 的 `npm run build`（里面已经有 `vue-tsc --noEmit`）。这些都要保留，不要拆掉 `vue-tsc`。缺的是风格检查和静态分析。
+
+项目口径仍是模块化单体：vod-api + worker + nginx + Demo 客户，不要写成微服务。
+
+### 现状
+
+当前 main 上没有 SpotBugs、Spotless、JaCoCo、Ruff、ESLint 的配置或 CI 步骤。Java 构建只有 Spring Boot 插件和单元测试；Python 没有统一的格式 / lint 工具；控制台有 TypeScript 检查，没有 ESLint。
+
+### 已拍板的工具与取舍
+
+Frank 说「还是全上」，指的是下面这组已经建议并确认的工具，不是把 Sonar、覆盖率百分比门禁、CVE 卡构建也一起上。
+
+- **Java（vod-api，Java 21 / Spring Boot）：SpotBugs + Spotless；JaCoCo 先出报告，CI 不按百分比卡死。**
+  - SpotBugs 相对 Error Prone，或再叠 FindSecBugs：先上 SpotBugs。规则面宽，Java 生态常用，先不上一套更重的编译器插件。
+  - Spotless 相对 Checkstyle / Palantir：用 Spotless 做自动排版，避免先上一套只报不改的风格检查。
+  - JaCoCo 先出报告、不卡百分比，相对一上来就设 80% 门禁：先看清楚实际盖了什么，避免被无意义的数字卡死。
+- **Python：Ruff，覆盖 `api/`、`worker/`、`scripts/`。**
+  - 相对 flake8 + black + isort，或 pylint：一个工具覆盖格式和 lint，快，生态已经是主流。
+- **前端控制台：本轮补上 ESLint。**
+  - 相对后补：Frank 要本轮全上，所以现在补。具体预设规则由实现者出方案，Frank 再拍板。现有 `vue-tsc --noEmit` 已经跑在 `npm run build` 里，不要拆掉。
+
+接入方式：接到现有 `.github/workflows/ci.yml` 的三个 job（`vod-api` / `python` / `console`）。本地命令与 CI 一致，并写进 README。
+
+### 要做的
+
+1. 把已拍板的工具配进仓库，接到现有 CI 三个 job；本地提供与 CI 相同的命令，并写在 README 里。
+2. 先在当前 main 的代码上跑出问题清单（各工具的命中数和类型），再按拍板打开门禁。不要一上来就把现有代码卡死。
+3. JaCoCo 报告要能在本地和 CI 产出，但不按覆盖率百分比失败。
+4. 格式化若产生大量改动，单独成可审查的提交，不要和逻辑改动混在一起。
+
+插件版本、配置怎么放、CI 步骤怎么写，由实现者设计，不要在需求里写死。
+
+### 本分支不要做
+
+- 不上 Sonar。跟现有 CI 重复、接入成本高，本轮用不着。
+- 不按覆盖率百分比卡死构建（例如 80%）。
+- 不用 CVE / 依赖漏洞扫描把构建卡死。
+- 不修本来就脆的 `browser_check.py`，不改 Compose live 工作流。那类红灯不算进本轮验收。
+- 不做转码画质检测（VMAF / SSIM），那是另一条线。
+- 不借机重写业务。格式化工具若产生大量改动，应单独可审查，不要跟逻辑改动混在一起。
+- 不拆成微服务，不改接口语义。
+
+### 落地顺序
+
+先在这条分支上，用当前 main 的代码跑出问题清单（规模、类型），再决定哪些规则立刻让 CI 失败、哪些先记 baseline。不要一上来就把现有代码卡死。
+
+格式化如果差量大，单独成可审查的提交。具体怎么分提交见「尚未拍板」。
+
+### 尚未拍板（不要当成已定）
+
+下面这些由实现者出方案，Frank 拍板后再做对应改动，不要写成已经定了：
+
+- ESLint 用哪一套预设规则。
+- Spotless 用哪一种具体排版风格。
+- 第一轮大量自动格式化如何分提交。
+- 问题清单出来之后，哪些规则立刻让 CI 失败，哪些先记 baseline。
+
+### 怎么算整体做完
+
+实现说明写在本节后面，逐条附上证据（真实命令、输出或报告）。「配置已经写上」不算做完；没跑的项单独列出名称和原因。不要编造性能数字。
+
+1. 工具已配进仓库，本地有与 CI 相同的命令，并且写在 README 里。
+2. 先出问题清单：各工具在当前 main 代码上的命中数和类型；再按拍板打开门禁。
+3. 门禁打开后，CI 三个 job 能绿；现有单元测试、`vue-tsc`、`contract_check` 不退步，附这次真实跑过的结果。
+4. JaCoCo 报告能在本地和 CI 产出，但不因为覆盖率百分比失败。
+5. `docs/decisions.md` 补上本轮决策。
+6. 不把 Compose live / `browser_check` 的红灯算进本轮验收。
+
 ## 分支方案：容量与性能（`plan/capacity`）
 
 本分支：`plan/capacity`，基线 `main` = `0f66e72`（路线 A、B、C 已于 2026-11-21 按顺序快进合并）。本节只写需求，实现说明写在本节后面，不要改需求原文。决策记录见 [docs/decisions.md](docs/decisions.md) 2026-11-21 一条。

@@ -116,3 +116,38 @@
 
 - 这一轮不拆服务、不换队列或数据库、不上 Kubernetes / 自动扩缩、不接云端托管转码。
 - Worker 改为不直接写库，等压测结果出来再决定是否单开一轮。
+
+## 2026-12-02 静态质量检测（`plan/quality-ci`）
+
+**决定**
+
+- 下一轮单独开 `plan/quality-ci`，从当时最新的 `main` = `3c730db`（`3c730dbfb7b4a37d7d67af61f20414ced51c1e61`，`plan/capacity` 已于 2026-12-02 合并）出：补上仓库现在缺的静态质量门禁（风格、明显 bug 模式、基本 lint），不是补测试。需求写在 README「分支方案：静态质量检测」。
+- Frank 确认本轮「全上」，指下面这组已经建议过的工具，不是把 Sonar、覆盖率百分比门禁、CVE 卡构建一并上：
+  - Java（vod-api，Java 21 / Spring Boot）：SpotBugs + Spotless；JaCoCo 先出报告，CI 不按百分比卡死。选 SpotBugs 而不是先上 Error Prone 或再叠 FindSecBugs，是因为规则面宽、Java 生态常用，先不上更重的编译器插件。选 Spotless 而不是 Checkstyle / Palantir，是为了自动排版，避免先上一套只报不改的风格检查。JaCoCo 先报告、不卡百分比（例如 80%），是为了先看清楚盖了什么，避免被无意义的数字卡死。
+  - Python：Ruff，覆盖 `api/`、`worker/`、`scripts/`。选它而不是 flake8 + black + isort，或 pylint，是因为一个工具就能覆盖格式和 lint，快，而且已经是主流。
+  - 前端控制台本轮补上 ESLint；现有 `vue-tsc --noEmit` 已经跑在 `npm run build` 里，不要拆掉。
+- 接到现有 `.github/workflows/ci.yml` 的三个 job（`vod-api` / `python` / `console`），本地命令与 CI 一致。
+- 落地顺序：先在本分支用当前代码跑出问题清单（规模、类型），再决定哪些规则立刻让 CI 失败、哪些先记 baseline；不要一上来就把现有代码卡死。格式化若产生大量改动，应单独可审查，不要跟逻辑改动混在一起。
+- 项目口径仍是模块化单体（vod-api + worker + nginx + Demo 客户）。
+
+**原因**
+
+- 现有 CI 已经覆盖 vod-api 的 `mvn test`、Python 契约与 `scripts/test_*.py`、控制台 `npm run build`（含 vue-tsc），但仓库里还没有风格检查和静态分析。
+- 质量检测和容量、浏览器脚本稳定性是不同的事，应单开一轮，避免和业务改动或本来就脆的 live 检查缠在一起。
+
+**排除**
+
+- 不上 Sonar：跟现有 CI 重复、接入成本高，本轮用不着。
+- 不卡覆盖率百分比，不用 CVE / 依赖漏洞扫描把构建卡死。
+- 不修 `browser_check.py`，不改 Compose live 工作流；那类红灯不计入本轮验收。
+- 不做转码画质检测（VMAF / SSIM）。
+- 不借机重写业务，不把项目写成微服务。
+
+**未定**
+
+- ESLint 的预设规则集。
+- Spotless 的具体排版风格。
+- 第一轮大量自动格式化如何分提交。
+- 问题清单出来后，哪些规则立刻让 CI 失败，哪些先记 baseline。
+
+以上由实现者出方案，Frank 拍板后再开对应门禁或提交格式化改动。插件版本和具体接法由实现者设计，不在本条里写死。
