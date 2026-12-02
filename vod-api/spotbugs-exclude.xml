@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  plan/quality-ci：SpotBugs 排除规则（mvn -B compile spotbugs:check 读这个文件）。
+
+  第一部分是全局关掉的噪音规则；第二部分是 2026-12-02 盘点时已有的存量（baseline），
+  按「类 + 方法 + 规则」精确列出，逐条看过、不是要马上改的 bug（原因写在每条上面）。
+  新代码出现的 Medium 及以上命中都会让构建失败；修掉存量后把对应条目删掉。
+  盘点明细见 README「静态质量检测」实现说明。
+-->
+<FindBugsFilter
+    xmlns="https://github.com/spotbugs/filter/3.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="https://github.com/spotbugs/filter/3.0.0 https://raw.githubusercontent.com/spotbugs/spotbugs/3.1.0/spotbugs/etc/findbugsfilter.xsd">
+
+  <!-- 噪音：Spring 构造注入直接保存注入进来的可变对象（JdbcTemplate、MeterRegistry、配置对象等），
+       以及 record 访问器返回字段。盘点时 81 条。 -->
+  <Match>
+    <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
+  </Match>
+  <!-- 噪音：构造函数里校验配置并抛异常，报的是 Finalizer 攻击，对 Spring 单例没有意义。盘点时 6 条。 -->
+  <Match>
+    <Bug pattern="CT_CONSTRUCTOR_THROW"/>
+  </Match>
+
+  <!-- baseline：jdbc.update(con -> { ps = con.prepareStatement(...); ps.setObject(...); return ps; }, keys)，
+       setObject 抛异常时 ps 没关；连接归还 Hikari 时会关掉残留 Statement。7 条。 -->
+  <Match>
+    <Class name="~vod\.(admin\.TenantAdminService|job\.TranscodeService|template\.TemplateService|upload\.UploadService|webhook\.WebhookService)"/>
+    <Method name="~lambda\$insert\$\d+"/>
+    <Bug pattern="OBL_UNSATISFIED_OBLIGATION_EXCEPTION_EDGE"/>
+  </Match>
+  <Match>
+    <Class name="vod.job.IdempotencyStore"/>
+    <Method name="~lambda\$claim\$\d+"/>
+    <Bug pattern="OBL_UNSATISFIED_OBLIGATION_EXCEPTION_EDGE"/>
+  </Match>
+  <Match>
+    <Class name="vod.job.OutboxWriter"/>
+    <Method name="~lambda\$enqueue\$\d+"/>
+    <Bug pattern="OBL_UNSATISFIED_OBLIGATION_EXCEPTION_EDGE"/>
+  </Match>
+
+  <!-- baseline：queryForObject 查的是 COUNT(*) 和 CURRENT_TIMESTAMP，实际不会返回 null。2 条。 -->
+  <Match>
+    <Class name="vod.job.JobMetrics"/>
+    <Method name="refresh"/>
+    <Bug pattern="NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE"/>
+  </Match>
+
+  <!-- baseline：有意的 catch (Exception) 兜底（发布 MQ 消息、投递 webhook）。2 条。 -->
+  <Match>
+    <Class name="vod.job.RabbitTranscodePublisher"/>
+    <Method name="publish"/>
+    <Bug pattern="REC_CATCH_EXCEPTION"/>
+  </Match>
+  <Match>
+    <Class name="vod.webhook.LiveWebhookIo"/>
+    <Method name="post"/>
+    <Bug pattern="REC_CATCH_EXCEPTION"/>
+  </Match>
+
+  <!-- baseline：new SecureRandom().nextBytes(...) 只用一次，对 SecureRandom 是误报。1 条。 -->
+  <Match>
+    <Class name="vod.security.SecretGuard"/>
+    <Method name="randomAdminSecret"/>
+    <Bug pattern="DMI_RANDOM_USED_ONLY_ONCE"/>
+  </Match>
+</FindBugsFilter>

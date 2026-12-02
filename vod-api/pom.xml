@@ -105,6 +105,38 @@
           </execution>
         </executions>
       </plugin>
+      <!-- plan/quality-ci：自动排版。palantir-java-format（4 空格、120 列），主代码和测试都管。
+           没有绑到生命周期，mvn test 不受影响；检查 mvn -B spotless:check，改正 mvn spotless:apply。 -->
+      <plugin>
+        <groupId>com.diffplug.spotless</groupId>
+        <artifactId>spotless-maven-plugin</artifactId>
+        <version>3.12.0</version>
+        <configuration>
+          <java>
+            <includes>
+              <include>src/main/java/**/*.java</include>
+              <include>src/test/java/**/*.java</include>
+            </includes>
+            <palantirJavaFormat>
+              <version>2.103.0</version>
+              <style>PALANTIR</style>
+            </palantirJavaFormat>
+          </java>
+        </configuration>
+      </plugin>
+      <!-- plan/quality-ci：静态分析，只查主代码，Medium 及以上算问题。噪音规则和 2026-12-02 盘点时的
+           存量（baseline）写在 spotbugs-exclude.xml。没有绑到生命周期；检查 mvn -B compile spotbugs:check。 -->
+      <plugin>
+        <groupId>com.github.spotbugs</groupId>
+        <artifactId>spotbugs-maven-plugin</artifactId>
+        <version>4.10.5.0</version>
+        <configuration>
+          <effort>Max</effort>
+          <threshold>Medium</threshold>
+          <includeTests>false</includeTests>
+          <excludeFilterFile>spotbugs-exclude.xml</excludeFilterFile>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
 </project>
