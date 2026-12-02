@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import vod.auth.ApiKeyCache;
 import vod.auth.ApiKeys;
 import vod.upload.UploadService;
 
@@ -67,10 +68,13 @@ public class TenantAdminService {
 
     private final JdbcTemplate jdbc;
     private final long maxKeyTtlSeconds;
+    private final ApiKeyCache keyCache;
 
-    public TenantAdminService(JdbcTemplate jdbc, @Value("${vod.admin.max-key-ttl-seconds:0}") long maxKeyTtlSeconds) {
+    public TenantAdminService(JdbcTemplate jdbc, @Value("${vod.admin.max-key-ttl-seconds:0}") long maxKeyTtlSeconds,
+                              ApiKeyCache keyCache) {
         this.jdbc = jdbc;
         this.maxKeyTtlSeconds = maxKeyTtlSeconds;
+        this.keyCache = keyCache;
     }
 
     public List<Map<String, Object>> tenants() {
@@ -110,6 +114,7 @@ public class TenantAdminService {
                 throw new IllegalArgumentException("status must be ACTIVE or DISABLED");
             }
             jdbc.update("UPDATE vod_tenant SET status = ? WHERE id = ?", status, id);
+            keyCache.invalidateTenant(id);  // plan/capacity：本实例提交后立即生效，其他实例最多晚 key-cache-ttl-ms
         }
         applyLimits(id, body);
         return tenant(id);
@@ -150,9 +155,10 @@ public class TenantAdminService {
 
     @Transactional
     public Map<String, Object> revokeKey(long keyId) {
-        key(keyId);
+        var before = key(keyId);
         jdbc.update("UPDATE vod_api_credential SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP "
                 + "WHERE id = ? AND status = 'ACTIVE'", keyId);
+        keyCache.invalidateTenant((Long) before.get("tenant_id"));
         return key(keyId);
     }
 
@@ -181,6 +187,7 @@ public class TenantAdminService {
         } else {
             jdbc.update("UPDATE vod_api_credential SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP WHERE id = ?", keyId);
         }
+        keyCache.invalidateTenant((Long) old[0]);  // 撤销或缩短了旧 key 的有效期，缓存里的旧条目作废
         var out = issue((Long) old[0], (String) old[1], (String) old[2], (Timestamp) old[4]);
         out.put("rotated_from", keyId);
         out.put("previous_key", key(keyId));

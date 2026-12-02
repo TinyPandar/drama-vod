@@ -14,7 +14,7 @@
   失败：Core 先分类（retry_policy），不可重试直接 FAILED + 死信；可重试按指数退避 + jitter 进延迟重试队列，
   次数用完 FAILED + 死信；围栏丢了（租约被接手、任务被取消）则杀掉 ffmpeg、什么都不写、直接丢弃
 """
-import json, mimetypes, os, shutil, socket, subprocess, threading, time
+import json, mimetypes, os, shutil, signal, socket, subprocess, threading, time
 
 import pika
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
@@ -22,7 +22,7 @@ from prometheus_client import Counter, Gauge, Histogram, start_http_server
 from common import (HLS_BUCKET, Q_DLQ, Q_MAIN, Q_RETRY, db, log, mq_channel, publish, rds, s3,
                     transcode_message, wait_for)
 import output_gc, output_prefix, transcode_template
-from fencing import apply_failure, claim, commit_success, due_jobs, mark_transcoding, record_failure
+from fencing import apply_failure, claim, commit_success, due_jobs, mark_transcoding, record_failure, release_lease
 from fencing import renew_lease as renew_lease_sql
 from hls_verify import local_manifest, verify_hls, verify_remote
 from job_route import accepts, hls_prefix, job_table, origin_of, updates_episode
@@ -61,6 +61,12 @@ OUTPUT_GC_INTERVAL_SEC = env_int("WORKER_OUTPUT_GC_INTERVAL_SECONDS", 300)
 OUTPUT_GC_PREFIX_BATCH = env_int("WORKER_OUTPUT_GC_PREFIX_BATCH", 20)    # 每轮最多处理几个前缀
 OUTPUT_GC_DELETE_BATCH = env_int("WORKER_OUTPUT_GC_DELETE_BATCH", 500)   # 每次 list/delete_objects 的对象数（≤1000）
 POLL_SEC = 0.5                                               # 子进程轮询间隔：围栏丢失后多快杀掉 ffmpeg
+# plan/capacity：优雅退出。收到 SIGTERM/SIGINT 后不再领新任务；手上的任务在宽限期内做完，做不完就杀 ffmpeg、
+# 主动放弃租约（fencing.release_lease）并把消息退回队列，别的 worker 立即接手。compose 的 stop_grace_period
+# 要比它长（留出放弃租约和退出的时间），见 docker-compose.yml。
+STOP_GRACE_SEC = env_float("WORKER_STOP_GRACE_SECONDS", 45)
+# plan/capacity：FFmpeg 线程数（解码、滤镜、每个 x264 编码器各用这么多线程）。0 / 留空 = 不加参数，由 ffmpeg 自己按核数定（原行为）。
+FFMPEG_THREADS = env_int("WORKER_FFMPEG_THREADS", 0)
 # Phase 6：Core 转码成功时在本期前缀里写一张封面（poster.jpg）。抽帧失败不影响 READY。
 POSTER_ENABLED = os.environ.get("WORKER_POSTER_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
 # 路线 C：旧 Demo 转码链路默认停用（Demo 已改走视频云），排空遗留旧任务时临时设 1。
@@ -83,6 +89,26 @@ LEASE_LOST = Counter("vod_worker_lease_lost_total", "heartbeat found the claim f
 DROP_FENCED = Counter("vod_worker_drop_fenced_total", "results dropped because the claim fence was lost")
 GC_PREFIXES = Counter("vod_worker_output_gc_prefixes_total", "garbage output prefixes deleted")
 POSTERS = Counter("vod_worker_poster_total", "Core poster extraction results", ["result"])
+RELEASED = Counter("vod_worker_lease_released_total", "leases given back on graceful shutdown (grace period ran out)")
+
+# ---- plan/capacity：优雅退出的状态 ----
+# STOPPING 由信号处理函数置位（只做这一件事：信号处理里不碰 pika）；IO 循环每 POLL_SEC 用 call_later 检查一次，
+# 在主线程里取消消费者、没有在跑的任务时退出 start_consuming。_active 只在主线程（pika IO 线程）里读写。
+STOPPING = threading.Event()
+_stop_deadline = [None]
+_active = [0]
+_work_threads = []
+
+
+def request_stop(signum=None, frame=None):
+    if STOPPING.is_set():
+        return
+    _stop_deadline[0] = time.monotonic() + STOP_GRACE_SEC
+    STOPPING.set()
+
+
+def stop_deadline_passed():
+    return STOPPING.is_set() and _stop_deadline[0] is not None and time.monotonic() >= _stop_deadline[0]
 
 KEYS = PlaintextKeyStore()
 
@@ -159,12 +185,16 @@ def download_source(bucket, key, dest):
         raise
 
 
-def build_ffmpeg(src, out, ladder, has_audio, keyinfo, portrait, audio_kbps=96):
+def build_ffmpeg(src, out, ladder, has_audio, keyinfo, portrait, audio_kbps=96, threads=None):
     n = len(ladder)
+    threads = FFMPEG_THREADS if threads is None else int(threads)
     split = f"[0:v]split={n}" + "".join(f"[s{i}]" for i in range(n))
     scales = ";".join(f"[s{i}]scale={f'{p}:-2' if portrait else f'-2:{p}'}[v{i}]"
                       for i, (_, p, _) in enumerate(ladder))
-    cmd = ["ffmpeg", "-y", "-v", "error", "-i", src, "-filter_complex", f"{split};{scales}"]
+    # threads > 0：解码（-i 之前）、滤镜图、编码器（输出选项）都限到这个线程数；0 时命令与原来逐字相同
+    tin = ["-threads", str(threads)] if threads > 0 else []
+    tfc = ["-filter_complex_threads", str(threads)] if threads > 0 else []
+    cmd = ["ffmpeg", "-y", "-v", "error", *tin, "-i", src, *tfc, "-filter_complex", f"{split};{scales}"]
     for i in range(n):
         cmd += ["-map", f"[v{i}]"]
         if has_audio:
@@ -174,6 +204,8 @@ def build_ffmpeg(src, out, ladder, has_audio, keyinfo, portrait, audio_kbps=96):
             # 所以各档的关键帧时间点完全一致 -> 分片边界一致 -> 播放器能在任意分片边界无缝切档
             "-sc_threshold", "0", "-g", "600",
             "-force_key_frames", f"expr:gte(t,if(eq(n_forced,0),0,{FIRST_SEG}+(n_forced-1)*{SEG}))"]
+    if threads > 0:
+        cmd += ["-threads", str(threads)]
     for i, (_, _, kbps) in enumerate(ladder):
         cmd += [f"-b:v:{i}", f"{kbps}k", f"-maxrate:v:{i}", f"{int(kbps * 1.1)}k", f"-bufsize:v:{i}", f"{kbps * 2}k"]
     if has_audio:
@@ -289,6 +321,21 @@ def renditions_of(ladder, w, h, portrait):
     return out
 
 
+def give_back(c, origin, job_id, version, trace_id):
+    """停机宽限期到了：放弃租约（claim_version +1，旧进程从此写不进去），消息退回队列由别的 worker 立即领取。
+    放弃失败说明围栏已经不在自己手里（被取消 / 被接手），按围栏丢失处理。"""
+    try:
+        ok = release_lease(c, origin, job_id, version)
+    except Exception as e:  # 库连不上：只能等租约过期由别人接手
+        log("lease_release_error", job_id=job_id, err=str(e)[:200], trace_id=trace_id)
+        return drop_fenced(job_id, version, trace_id, "release_error")
+    if not ok:
+        return drop_fenced(job_id, version, trace_id, "release_lost")
+    RELEASED.inc()
+    log("lease_released", job_id=job_id, claim_version=version, trace_id=trace_id, worker=WORKER_ID)
+    return "release"
+
+
 def drop_fenced(job_id, version, trace_id, reason):
     DROP_FENCED.inc()
     log("drop_fenced", job_id=job_id, claim_version=version, reason=reason, trace_id=trace_id)
@@ -324,6 +371,15 @@ def process(job_id, trace_id, origin="legacy"):
     prefix = hls_prefix(origin, asset_id, job_id, version)  # 旧 Demo 仍是固定 assets/{id}/
     prefix_recorded = False
     lost, done = threading.Event(), threading.Event()
+    released = threading.Event()  # plan/capacity：停机宽限期到了，要主动放弃租约（复用 lost 让各处停下）
+
+    def watch_stop():
+        while not done.wait(POLL_SEC):
+            if stop_deadline_passed():
+                released.set()
+                lost.set()
+                log("stop_grace_expired", job_id=job_id, claim_version=version, trace_id=trace_id)
+                return
 
     def beat():
         while not done.wait(HEARTBEAT_SEC):
@@ -347,6 +403,7 @@ def process(job_id, trace_id, origin="legacy"):
             raise FenceLost("fence lost before upload")
 
     threading.Thread(target=beat, daemon=True).start()
+    threading.Thread(target=watch_stop, daemon=True).start()
     work = f"/tmp/job_{job_id}"
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(f"{work}/out")
@@ -357,6 +414,8 @@ def process(job_id, trace_id, origin="legacy"):
     try:
         src = f"{work}/source"
         download_source(a["source_bucket"], a["source_key"], src)
+        if lost.is_set():  # 下载不可中断，下完先看一眼
+            raise FenceLost("stopped after download")
         w, h, dur_ms, has_audio = probe(src, lost)
         portrait = h >= w
         short = min(w, h)
@@ -408,6 +467,8 @@ def process(job_id, trace_id, origin="legacy"):
     except FenceLost as e:
         conn.rollback()
         discard_prefix(c, prefix, prefix_recorded)
+        if released.is_set():
+            return give_back(c, origin, job_id, version, trace_id)
         return drop_fenced(job_id, version, trace_id, str(e))
     except Exception as e:
         conn.rollback()
@@ -444,13 +505,22 @@ def discard_prefix(c, prefix, recorded):
 
 
 def finish(ch, method, msg, res):
-    if res == "requeue":
-        publish(ch, Q_RETRY, msg, delay_ms=REQUEUE_DELAY_MS)
-    elif res == "dlq":
-        publish(ch, Q_DLQ, msg)
-    elif isinstance(res, tuple):
-        publish(ch, Q_RETRY, msg, delay_ms=res[1])
-    ch.basic_ack(method.delivery_tag)  # 处理完（含转投重试/死信）才 ack；中途崩溃消息会被重投
+    try:
+        if res == "release":
+            # 停机时放弃了租约（任务已回到 PENDING）：退回队列，别的 worker 立即领取
+            ch.basic_nack(method.delivery_tag, requeue=True)
+            return
+        if res == "requeue":
+            publish(ch, Q_RETRY, msg, delay_ms=REQUEUE_DELAY_MS)
+        elif res == "dlq":
+            publish(ch, Q_DLQ, msg)
+        elif isinstance(res, tuple):
+            publish(ch, Q_RETRY, msg, delay_ms=res[1])
+        ch.basic_ack(method.delivery_tag)  # 处理完（含转投重试/死信）才 ack；中途崩溃消息会被重投
+    finally:
+        _active[0] -= 1
+        if STOPPING.is_set() and _active[0] <= 0:
+            ch.stop_consuming()
 
 
 def on_message(ch, method, props, body):
@@ -463,6 +533,10 @@ def on_message(ch, method, props, body):
         log("legacy_disabled", job_id=msg.get("job_id"))
         ch.basic_ack(method.delivery_tag)
         return
+    if STOPPING.is_set():  # 取消消费者之前已经送到的消息：不开工，退回队列
+        ch.basic_nack(method.delivery_tag, requeue=True)
+        return
+    _active[0] += 1
 
     def work():
         try:
@@ -476,7 +550,9 @@ def on_message(ch, method, props, body):
         except Exception as e:  # 连接已断：消息会被重投，状态以数据库为准
             log("ack_lost", job_id=msg.get("job_id"), err=str(e)[:200])
 
-    threading.Thread(target=work, daemon=True).start()
+    t = threading.Thread(target=work, daemon=True)
+    _work_threads[:] = [x for x in _work_threads if x.is_alive()] + [t]
+    t.start()
 
 
 def sweeper():
@@ -548,17 +624,50 @@ def main():
             log("output_gc_grace_raised", configured=OUTPUT_GC_GRACE_SEC, lease_seconds=LEASE_SEC)
         OUTPUT_GC_GRACE_SEC = gc_grace_seconds(OUTPUT_GC_GRACE_SEC, LEASE_SEC)
         threading.Thread(target=output_gc_loop, daemon=True).start()
-    while True:  # RabbitMQ 重启或断线后重连；在跑的任务靠租约和围栏收尾
+    # plan/capacity：docker stop / compose 缩容发 SIGTERM（Ctrl-C 是 SIGINT），见 request_stop
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    mconn = None
+    while not STOPPING.is_set():  # RabbitMQ 重启或断线后重连；在跑的任务靠租约和围栏收尾
         mconn, ch = wait_for("rabbitmq", mq_channel)
         ch.basic_qos(prefetch_count=1)  # 一个 worker 同时只拿一条，转码是 CPU 密集，靠多开 worker 横向扩
-        ch.basic_consume(Q_MAIN, on_message)
+        tag = ch.basic_consume(Q_MAIN, on_message)
+        watch_stop_in_loop(mconn, ch, tag)
         log("worker_started", worker=WORKER_ID, lease_seconds=LEASE_SEC, heartbeat_seconds=HEARTBEAT_SEC,
-            output_gc=OUTPUT_GC_ENABLED, output_gc_grace_seconds=OUTPUT_GC_GRACE_SEC)
+            output_gc=OUTPUT_GC_ENABLED, output_gc_grace_seconds=OUTPUT_GC_GRACE_SEC,
+            stop_grace_seconds=STOP_GRACE_SEC, ffmpeg_threads=FFMPEG_THREADS or "auto")
         try:
             ch.start_consuming()
         except pika.exceptions.AMQPError as e:
             log("mq_disconnected", err=str(e)[:200])
-            time.sleep(2)
+            if not STOPPING.is_set():
+                time.sleep(2)
+    # 停机：start_consuming 只会在没有在跑的任务时退出；断线等异常情况下再等一等工作线程（它们自己会在宽限期到时放弃租约）
+    for t in _work_threads:
+        t.join(timeout=max(0.0, (_stop_deadline[0] or 0) - time.monotonic()) + 10)
+    try:
+        if mconn is not None and mconn.is_open:
+            mconn.close()
+    except Exception:
+        pass
+    log("worker_stopped", worker=WORKER_ID, inflight=_active[0])
+
+
+def watch_stop_in_loop(mconn, ch, tag):
+    """在 pika 的 IO 循环里（主线程）每 POLL_SEC 看一次 STOPPING：先取消消费者（不再领新任务），
+    没有在跑的任务就结束 start_consuming；有的话等 finish() 收尾后再结束。"""
+    def poll():
+        if not STOPPING.is_set():
+            mconn.call_later(POLL_SEC, poll)
+            return
+        log("worker_stopping", worker=WORKER_ID, inflight=_active[0], grace_seconds=STOP_GRACE_SEC)
+        try:
+            ch.basic_cancel(tag)
+        except Exception as e:
+            log("basic_cancel_error", err=str(e)[:200])
+        if _active[0] <= 0:
+            ch.stop_consuming()
+    mconn.call_later(POLL_SEC, poll)
 
 
 if __name__ == "__main__":

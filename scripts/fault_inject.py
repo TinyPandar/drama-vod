@@ -2,7 +2,7 @@
 """Phase 3/4 故障注入：docker compose + Core /api/v1 链路。每个场景打印预期结局和 PASS/FAIL。
 
   python3 scripts/fault_inject.py                       # 跑全部场景
-  python3 scripts/fault_inject.py --only cancel,dup     # 只跑部分：kill,dup,minio,rabbitmq,cancel,gc
+  python3 scripts/fault_inject.py --only cancel,dup     # 只跑部分：kill,dup,minio,rabbitmq,cancel,gc,stop
 
 独立项目名起的栈（docker compose -p drama-vod-p4 ...）先 export COMPOSE_PROJECT_NAME=drama-vod-p4，
 脚本里的 docker compose 都会用它；宿主端口改过时同时设 HTTP_PORT / MYSQL_PORT。
@@ -12,7 +12,7 @@
 结束时按默认配置恢复成 1 个 worker（--no-restore 跳过）。数据库口令从环境变量 MYSQL_PASSWORD 或 .env 读，不打印。
 超时都是脚本参数；只报告真实跑出的结果，不做性能结论。
 """
-import argparse, json, os, pathlib, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import argparse, json, os, pathlib, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -129,7 +129,7 @@ def worker_env(args, default=False):
         return {k: "" for k in ("WORKER_LEASE_SECONDS", "WORKER_HEARTBEAT_SECONDS", "WORKER_REQUEUE_DELAY_MS",
                                 "WORKER_RETRY_BASE_MS", "WORKER_RETRY_MAX_MS", "WORKER_SWEEP_INTERVAL_SECONDS",
                                 "WORKER_SWEEP_PENDING_AGE_SECONDS", "WORKER_OUTPUT_GC_GRACE_SECONDS",
-                                "WORKER_OUTPUT_GC_INTERVAL_SECONDS")}
+                                "WORKER_OUTPUT_GC_INTERVAL_SECONDS", "WORKER_STOP_GRACE_SECONDS")}
     return {"WORKER_LEASE_SECONDS": str(args.lease_seconds), "WORKER_HEARTBEAT_SECONDS": str(args.heartbeat_seconds),
             "WORKER_REQUEUE_DELAY_MS": str(args.requeue_ms), "WORKER_RETRY_BASE_MS": str(args.retry_base_ms),
             "WORKER_RETRY_MAX_MS": str(args.retry_base_ms * 8), "WORKER_SWEEP_INTERVAL_SECONDS": "10",
@@ -158,9 +158,16 @@ def container_for(worker_id):
 
 
 def mp4(path, seconds):
-    sh(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=30",
-        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", str(seconds),
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path])
+    args = ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=30",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", str(seconds),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]
+    if shutil.which("ffmpeg"):
+        sh(["ffmpeg", *args, path])
+        return
+    # 本机没有 ffmpeg（例如 Windows 开发机）：用 worker 镜像里同一个静态 ffmpeg 生成，再拷出来。素材与本机生成的一致。
+    tmp = f"/tmp/fault_src_{seconds}s.mp4"
+    compose("exec", "-T", "--index", "1", "worker", "ffmpeg", *args, tmp)
+    compose("cp", "--index", "1", f"worker:{tmp}", path)
 
 
 class Media:
@@ -411,8 +418,56 @@ def scenario_gc(args, media):
                f"A({a_prefix}) objects left={a_left}, B objects={b_left}, master via nginx={master}, gen url={gen_url}"
 
 
+def scenario_stop(args, media):
+    """plan/capacity：转码中 docker stop 一个 worker（SIGTERM，宽限期 --stop-grace-seconds）→ 宽限期到点放弃租约、
+    消息退回队列，另一个 worker 在宽限期加少量余量内接手并完成；租约故意设得很长（--stop-lease-seconds），
+    不是等租约过期；旧进程不再写任何东西，重试次数不被消耗。"""
+    env = dict(worker_env(args), WORKER_LEASE_SECONDS=str(args.stop_lease_seconds),
+               WORKER_STOP_GRACE_SECONDS=str(args.stop_grace_seconds))
+    scale_workers(2, env)
+    since = now_utc()
+    try:
+        asset_id, job_id = submit(media, args.video_seconds)
+        running = wait(lambda: (lambda j: j if j and j["status"] == "RUNNING" and j["worker_id"] else None)(job(job_id)),
+                       args.timeout, 0.5)
+        if not running:
+            return False, f"job {job_id} never RUNNING: {job(job_id)}"
+        old_worker, v1 = running["worker_id"], running["claim_version"]
+        cid = container_for(old_worker)
+        if not cid:
+            return False, f"container for {old_worker} not found"
+        time.sleep(2)  # 让 ffmpeg 真正跑起来
+        t0 = time.time()
+        # 和 docker compose stop / 缩容一样发 SIGTERM；-t 是 Docker 等多久后 SIGKILL，比宽限期长。
+        # 用 stop 而不是 restart：重启后的容器主机名和 PID 不变，WORKER_ID 会和旧进程一样，分不清是谁接手的。
+        sh(["docker", "stop", "-t", str(args.stop_grace_seconds + 20), cid])
+        t_restarted = time.time() - t0
+        exit_code = sh(["docker", "inspect", "-f", "{{.State.ExitCode}}", cid]).strip()
+        taken = wait(lambda: (lambda j: j if j and j["claim_version"] >= v1 + 2 and j["status"] in ("RUNNING", "SUCCEEDED")
+                              else None)(job(job_id)), args.stop_grace_seconds + args.timeout, 0.5)
+        t_taken = time.time() - t0
+        final = wait_terminal(asset_id, args.timeout)
+        t_done = time.time() - t0
+        j = job(job_id)
+        events = [e for e in worker_events(since) if e.get("job_id") == job_id]
+        released = [e for e in events if e.get("event") == "lease_released" and e.get("worker") == old_worker]
+        old_done = [e for e in events if e.get("event") == "job_done" and e.get("claim_version") == v1]
+        starts = [(e.get("worker"), e.get("claim_version")) for e in events if e.get("event") == "job_start"]
+        limit = args.stop_grace_seconds + args.stop_margin_seconds
+        ok = (final == "READY" and j["status"] == "SUCCEEDED" and len(released) == 1 and not old_done
+              and taken is not None and t_taken <= limit and j["attempts"] == 1 and exit_code == "0"
+              and any(w != old_worker and v == v1 + 2 for w, v in starts))
+        return ok, (f"asset {asset_id}={final}, job {job_id} {j['status']} claim_version {v1}->{j['claim_version']} "
+                    f"attempts={j['attempts']}; lease_released by old={len(released)}, old job_done={len(old_done)}, "
+                    f"starts={starts}; stop took {t_restarted:.1f}s (exit {exit_code}), taken over after {t_taken:.1f}s "
+                    f"(limit grace {args.stop_grace_seconds}s + {args.stop_margin_seconds}s; lease {args.stop_lease_seconds}s), "
+                    f"READY after {t_done:.1f}s")
+    finally:
+        scale_workers(2, worker_env(args))  # 重建两个副本（含被停掉的那个），其余场景用原来的短租约
+
+
 SCENARIOS = {"kill": scenario_kill, "dup": scenario_dup, "minio": scenario_minio,
-             "rabbitmq": scenario_rabbitmq, "cancel": scenario_cancel, "gc": scenario_gc}
+             "rabbitmq": scenario_rabbitmq, "cancel": scenario_cancel, "gc": scenario_gc, "stop": scenario_stop}
 
 
 def main():
@@ -434,6 +489,12 @@ def main():
                     help="rabbitmq: after READY, wait this long for the outbox row to be PUBLISHED (>= vod.outbox.max-backoff-seconds)")
     ap.add_argument("--gc-grace-seconds", type=int, default=30, help="shortened WORKER_OUTPUT_GC_GRACE_SECONDS")
     ap.add_argument("--gc-interval-seconds", type=int, default=5, help="shortened WORKER_OUTPUT_GC_INTERVAL_SECONDS")
+    ap.add_argument("--stop-grace-seconds", type=int, default=5,
+                    help="stop: WORKER_STOP_GRACE_SECONDS for the restarted worker (shorter than the transcode)")
+    ap.add_argument("--stop-lease-seconds", type=int, default=600,
+                    help="stop: deliberately long lease, so a quick takeover can only come from the released lease")
+    ap.add_argument("--stop-margin-seconds", type=int, default=15,
+                    help="stop: takeover must happen within grace + this margin")
     ap.add_argument("--no-restore", action="store_true")
     args = ap.parse_args()
     chosen = [s.strip() for s in args.only.split(",") if s.strip()]

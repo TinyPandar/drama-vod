@@ -6,7 +6,321 @@ Docker Compose 点播系统：VOD Core 视频云（Java 21 + Spring Boot 控制�
 
 路线图见 [docs/panda-vod-roadmap.html](docs/panda-vod-roadmap.html)，旧接口兼容约定见 [docs/phase-0-contract.md](docs/phase-0-contract.md)。
 
-## 路线 C：Demo 迁到视频云（`plan/demo-on-core`，从 `plan/asset-lifecycle` 叠出，未合并）
+## 分支方案：容量与性能（`plan/capacity`）
+
+本分支：`plan/capacity`，基线 `main` = `0f66e72`（路线 A、B、C 已于 2026-11-21 按顺序快进合并）。本节只写需求，实现说明写在本节后面，不要改需求原文。决策记录见 [docs/decisions.md](docs/decisions.md) 2026-11-21 一条。
+
+> 当前状态（2026-11-21）：只有需求，没有代码改动。开工前由 Frank 确认本节，尤其是「尚未拍板」里的几项。不要自行合并到 `main`，不要 force-push，不要把密钥、口令写进仓库或报告。
+
+### 为什么
+
+这个项目的定位是**面向更高容量与并发而设计**的点播系统，不是只为当前的短剧 Demo 流量服务。设计必须经得起追问：「压过吗？瓶颈在哪？加机器能涨多少？挂了会怎样？」
+
+到路线 C 为止，**正确性**有证据：故障注入 6 个场景、版本号围栏在真 MySQL 上的并发测试、整套栈的 Compose live CI。但**容量和性能没有任何实测数字**：说不出单机多少 QPS、多少路并发播放、转码吞吐多少、加实例能涨多少。没有数字，「高并发」就只是形容词。
+
+### 现状（2026-11-21 读代码确认）
+
+- **分片播放路径不碰后端**：`/hls/…` 和 `/hls/v1/…` 由 Nginx `secure_link` 校验签名，`proxy_cache` 缓存（产物不可变，`proxy_cache_valid 200 7d`，缓存上限 5 GB）。这是设计上最能扛量的一段，但没有实测过命中率和吞吐。
+- **开播每次打 MySQL**：`PlaybackService` 每次签 token 都 `SELECT … FROM vod_media_asset`，没有缓存；Demo 的每次 `play` 还要经 HTTP 调一次 Core。
+- **租户 API 每个请求打 MySQL**：`ApiKeyFilter` 对每个带 Key 的请求都查一次 `vod_api_credential JOIN vod_tenant`，没有缓存。
+- **播放计数已经是写合并**：Redis `INCR` 扛实时，每 30 秒 `GETDEL` 批量写回 MySQL。
+- **限流已支持多实例**：配了 `REDIS_URL` 就用 Redis 令牌桶共享额度。但从没真的起过两个以上 vod-api 实例验证过。
+- **Worker 已是独立服务，可以 `--scale`**：每个 worker 同时只拿一个任务（`prefetch_count=1`），领取靠 MySQL 版本号围栏，故障注入在 2 个副本下跑过；Prometheus 用 DNS 发现所有副本。但：
+  - 副本数没有配置项，要手动 `--scale`；
+  - **没有处理 SIGTERM**：缩容或重启会直接杀掉正在转码的进程。数据不会错，但默认租约 1800 秒，被杀的任务最多要等 30 分钟才被接手；
+  - FFmpeg 线程数没有配置，同机多副本会互相抢 CPU；
+  - Worker 直接读写 vod-api 的表，跨机器部署意味着每台转码机都持有 MySQL 写权限、连接数随副本数增长。
+- 全部服务（含 Demo）共用一个 MySQL 库 `vod`，单机、无主备。
+
+### 要做的
+
+1. **压测脚本与基线**
+   - 新增可重复运行的压测脚本（工具由实现者提方案，k6 / Locust / wrk 均可，选择理由写进实现说明），至少覆盖三条路径：
+     - **开播**：申请 Core 播放 token（含经 Demo `play` 和直接调 Core 两种）；
+     - **分片拉取**：经 Nginx 拉 master、子列表和分片，分别测缓存命中与未命中（冷缓存）；
+     - **上传 + 转码吞吐**：一批固定规格的片源从上传到 READY，统计每分钟完成多少、排队多久。
+   - 每次压测记录：机器配置（CPU、内存、是否虚拟机 / Docker Desktop）、压测机和被测栈是否同机、并发数、持续时间、QPS、P50 / P95 / P99 延迟、错误率，以及当时各容器的 CPU / 内存。
+   - 结果按「单机基线」写进实现说明，明确这是哪台机器上的数，不能当成通用结论。
+
+2. **找瓶颈、修瓶颈，用前后对比证明**
+   - 先用基线数据和监控指标定位瓶颈，不要先入为主。上面「现状」里的开播查库、Key 鉴权查库是候选，不是结论。
+   - 每一项优化都要有**改之前和改之后**同条件下的对比数字。优化没有带来可测的提升，就写明并回退或说明保留理由。
+   - 缓存类优化必须说清失效方式：Key 被撤销、租户被停用、资产被删除之后，缓存最多延迟多久生效；这个延迟要可配置，并在测试里覆盖。不能为了性能让已撤销的 Key 长期可用。
+
+3. **Worker 可配置数量与平滑扩缩**
+   - 副本数做成配置项（例如 `.env` 里的 `WORKER_REPLICAS`，缺省 1），`docker compose up` 即按此数量起；手动 `--scale` 仍然可用。
+   - **优雅退出**：收到停止信号后不再领新任务；手上的任务在可配置的宽限时间内做完，做不完就主动放弃租约，让其他 worker 立即接手，而不是等租约过期。compose 的 `stop_grace_period` 与之匹配。围栏语义不变：放弃后的旧进程仍然写不进去。
+   - **FFmpeg 线程数可配置**，默认行为与现在一致。
+   - 新增故障注入场景：转码进行中停掉 / 重启一个 worker，任务在短时间内由别的 worker 接手完成，不需要等 1800 秒租约。
+
+4. **横向扩展实测**
+   - vod-api：起 1、2、3 个实例（前面加负载均衡，方案由实现者提），测开播和租户 API 的吞吐如何随实例数变化，确认限流额度在多实例下是共享的。
+   - Worker：在同一台机器上测「副本数 × FFmpeg 线程数」的不同组合，得出这台机器上转码吞吐最高的配置，以及吞吐随副本数增长的曲线和拐点。
+   - 找到**吞吐不再随实例数增长的位置**，并说明原因（例如 MySQL、Nginx、带宽或宿主机 CPU）。
+
+5. **容量模型文档**
+   - 新增 `docs/capacity.md`：给定目标（例如 N 人同时在线、每天新增 M 小时片源），推算需要的 vod-api 实例数、worker 数、带宽、存储、MySQL QPS。
+   - 每个数字标明是**实测**还是**推算**，推算要写出公式和所依据的实测值。
+
+6. **追问问答**
+   - 新增 `docs/design-qa.md`，至少回答：为什么不拆成更细的微服务；为什么 worker 和 vod-api 共用数据库、代价是什么、什么时候该改；数据库成为瓶颈时怎么办；怎么保证同一任务不会被两个 worker 都做成功；worker 被杀 / 扩缩容时任务怎么办；播放路径为什么能扛量；限流在多实例下怎么工作；缓存与撤销之间的一致性取舍。
+   - 每条回答都要指向对应的代码、测试、故障注入场景或压测数据；没有证据的说法明确标为「设计上」或「未验证」。
+
+### 本分支不要做
+
+- 不拆服务、不换消息队列、不换数据库，不做分库分表的实现（可以在 `docs/design-qa.md` 里写设计思路）。
+- 不让 worker 改为经 vod-api 上报状态（见「尚未拍板」），不接云端托管转码。
+- 不上 Kubernetes、KEDA 或云厂商的弹性伸缩；按队列长度自动扩缩只写设计，不实现。
+- 不改接口的成功 / 失败结果和鉴权语义；缓存不能让已撤销的 Key、已停用的租户、已删除的资产在超过配置的延迟之后仍然可用。
+- 不编造、不挑选性能数字。跑出来不好看也如实写；某项没测就写没测和原因。
+
+### 尚未拍板（不要当成已定）
+
+- **压测在哪台机器上跑**：开发机（Docker Desktop / colima）只能给相对数字和瓶颈位置；要拿到可以对外引用的绝对数字，需要一台配置明确的 Linux 机器，压测机最好与被测栈分开。用不用云服务器、用多大规格，由 Frank 定。
+- **Worker 是否改为不直接写库**（经 vod-api 内部接口或消息上报状态）：这是跨机器大规模部署和以后接云端转码的前提，但改动大。建议等本分支的压测结果出来再决定是否单开一轮。
+- **目标数字**：要不要先定目标（例如「单机开播 X QPS、P99 < Y ms」），还是先只测基线。
+- 压测工具、负载均衡方案由实现者提至少两套对比，Frank 选。
+
+### 怎么算整体做完
+
+实现说明写在本节后面，逐条附上证据（真实命令、原始输出或汇总表、机器配置）。「代码已写」不算做完；没跑的项单独列出名称和原因。
+
+1. 三条路径的压测脚本可以按 README 的命令重跑，基线数据和机器配置都记下来了。
+2. 至少一项瓶颈有同条件下的前后对比数字；缓存类改动的失效延迟有测试覆盖。
+3. `WORKER_REPLICAS` 生效；转码进行中停掉一个 worker，任务在宽限时间加少量余量内由别的 worker 完成（不是等 1800 秒），新增的故障注入场景通过；原有 6 个场景仍然通过。
+4. vod-api 1 / 2 / 3 实例和 worker 不同组合的吞吐数据，以及增长停止的位置和原因。
+5. `docs/capacity.md`、`docs/design-qa.md` 写完，每个数字和结论都能对应到证据或标明未验证。
+6. 现有检查不退步：`mvn test`、`scripts/test_*.py`、Compose live CI 里的全部脚本、故障注入，附这次真实跑过的结果。
+
+### 实现说明（进行中，2026-11-22）
+
+以下是实现者写的，不属于需求原文。
+
+**拍板结果**：压测工具用 k6（`grafana/k6`，本次 v2.4.0，digest 记在每次运行的 `env.txt`）；在开发机上同机压测，只给相对数字和瓶颈位置；负载均衡方案第 4 步再定。
+
+**压测机器**：Windows 11 + Docker Desktop 27.3.1（WSL2，内核 6.18），宿主 Intel i3-12100F 4 核 8 线程 / 31.8 GB，Docker 可用 8 个逻辑核 / 15.5 GB。k6 与被测栈在同一台机器、同一个 Docker 虚拟机里，k6 自己也吃 CPU；数字只能当相对值和瓶颈位置看，不是通用结论。
+
+**怎么跑**（仓库根目录，Git Bash / Linux 都可以；`.env` 已写好）：
+
+```bash
+export MSYS_NO_PATHCONV=1 COMPOSE_PROJECT_NAME=drama-vod-cap COMPOSE_PATH_SEPARATOR=:
+export COMPOSE_FILE=docker-compose.yml:loadtest/docker-compose.loadtest.yml   # 端口冲突时再追加一个不提交的 override
+docker compose up -d --build
+loadtest/run.sh fixtures 24 30          # 一次：24 个 30 秒 720x1280 片源 + Demo 一部剧两集，等 READY
+loadtest/baseline.sh                    # 全部基线场景（约 35 分钟）；ONLY="play_core hls_hit" 只跑部分
+loadtest/run.sh k6 play_core 64 60s     # 单个场景：场景 并发 时长
+loadtest/run.sh transcode 8 30          # 一批 8 个 30 秒片源，上传到 READY
+```
+
+- `loadtest/k6/vod.js`：场景 `play_core`（POST playback-token）、`play_demo`（Demo `GET /api/episodes/{id}/play`，会为本集和下一集各向 Core 签一次）、`tenant_get`（`GET /api/v1/assets/{id}`）、`hls_hit`（预热后随机拉 master / 子列表 / 分片）、`hls_cold`（每轮清空 nginx 缓存并重启 nginx，每个地址拉一次）。闭环模型，无思考时间。`LOAD_BASE=http://vod-api:8001` 绕过 nginx 直打 vod-api，只用于诊断。
+- `loadtest/vodload.py`：在 worker 镜像里跑（自带 Python 3.12 和 ffmpeg，宿主机不用装），准备数据、刷新签名地址、跑上传 + 转码吞吐。不读也不打印口令。
+- `loadtest/run.sh`：每次先等 nginx 里的 TIME_WAIT 回收、同并发预热 10 秒（丢弃），再正式跑；压测前后读各容器 cgroup 的 `usage_usec` 算精确平均核数，期间每 2 秒 `docker stats` 记内存和瞬时 CPU。结果写到 `data/capacity/results/<时间>_<场景>/`（不入库），`loadtest/summarize.py` 汇总成表。
+- `loadtest/docker-compose.loadtest.yml`：只在压测时叠加，把租户限流额度调到压不满（默认 50 rps 会让结果变成「限流的速度」）；限流代码照常执行。
+
+#### 单机基线（2026-11-24 14:06–14:39，`loadtest/baseline.sh`，提交 `8cffd9d`）
+
+条件：上面那台机器、同机压测；数据为 24 个 30 秒 720x1280 片源（每个 3 档码率、31 个 HLS 对象，共 744 个）+ Demo 一部剧两集；每档 60 秒，正式跑前同并发预热 10 秒；1 个 vod-api、1 个 api、1 个 worker。核数 = cgroup 平均核数。原始结果在 `data/capacity/results/20261124-*`（本机，不入库）。
+
+| 场景 | 并发 | QPS | P50 / P95 / P99 ms | 错误率 | 主要 CPU（核） |
+|---|---|---|---|---|---|
+| Core 开播 `play_core`（经 nginx） | 16 | 201.3 | 76.9 / 95.1 / 124.8 | 0% | vod-api 0.46，MySQL 0.32 |
+| 同上 | 64 | 205.4 | 308.3 / 422.8 / 507.3 | 0% | vod-api 0.43，MySQL 0.32 |
+| Demo 开播 `play_demo` | 16 | 98.7 | 157.7 / 194.4 / 234.7 | 0% | api 0.48，MySQL 0.35，vod-api 0.34 |
+| 同上 | 64 | 99.8 | 633.1 / 758.8 / 844.2 | 0% | api 0.51 |
+| 租户 API `tenant_get`（经 nginx） | 16 | 1312.4 | 10.6 / 22.9 / 32.9 | **64.15%（502）** | **nginx 4.48**，vod-api 0.51 |
+| 同上 | 64 | 1360.1 | 23.5 / 131.8 / 184.0 | **65.45%（502）** | **nginx 4.64** |
+| 诊断：`tenant_get` 直打 vod-api | 16 | 3017.3 | 4.6 / 9.2 / 13.6 | 0% | vod-api 2.46，MySQL 1.60 |
+| 同上 | 64 | 3125.0 | 18.3 / 40.4 / 54.3 | 0% | vod-api 2.85，MySQL 1.73 |
+| 诊断：`play_core` 直打 vod-api | 16 | 202.4 | 78.2 / 96.7 / 107.5 | 0% | vod-api 0.37，MySQL 0.31 |
+| 同上 | 64 | 167.4 | 369.5 / 576.5 / 735.3 | 0% | vod-api 0.32，MySQL 0.27 |
+| 分片命中 `hls_hit` | 16 | 9067.4 | 1.1 / 4.4 / 7.9 | 0%（全部 HIT） | nginx 1.38；k6 瞬时峰值 446% |
+| 同上 | 64 | 9118.6 | 4.4 / 19.3 / 30.8 | 0% | nginx 1.48；k6 454% |
+| 同上 | 256 | 8742.6 | 19.8 / 55.3 / 88.1 | 0% | nginx 1.49；k6 454% |
+| 分片冷缓存 `hls_cold`（3 轮 × 744 个对象，全部 MISS） | 16 | 103.6 / 111.7 / 117.6 | P95 335 / 307 / 281 | 0% | 回源 api 0.61，MinIO 0.17 |
+| 同上 | 64 | 111.3 / 112.6 / 116.7 | P95 1214 / 1175 / 1133 | 0% | 回源 api 0.59，MinIO 0.12 |
+| 上传 + 转码 8 × 30 秒，1 个 worker | — | 7.64 个/分钟 = 3.82 分钟片源/分钟 | 排队 P50 27.8 s / P95 51.8 s；转码 P50 7.7 s；端到端 P50 35.4 s | 8/8 成功 | worker 4.05 |
+
+更早一次（2026-11-22 20:44–21:20）的同一矩阵有一半时间和本机另一个任务的单元测试重叠，`tenant_get`、`hls_*`、`transcode` 那几组明显偏低，作废；没被干扰的 `play_core` 两组（202.6 / 206.0 QPS）与本次一致。
+
+#### 瓶颈与依据
+
+1. **开播写库是串行点（Core 开播、Demo 开播）**。`PlaybackService.issueToken` 每次调 `UsageService.addPlay`（`vod-api/src/main/java/vod/usage/UsageService.java:80`），对同一租户当天那一行 `vod_usage_daily` 做 `UPDATE … +1`；行锁持有到提交刷盘。依据：并发 1 / 16 / 64 吞吐 140 / 202 / 167~205 QPS 不涨，P50 6.6 → 78 → 370 ms 随并发线性增长，vod-api 和 MySQL 都只有约 0.3~0.5 核；同条件下不写库的 `tenant_get` 是 3017 QPS / P50 4.6 ms。Demo 开播每次签两次（本集 + 下一集），所以约是 Core 的一半（99 QPS）。
+2. **nginx → vod-api 没有连接复用，持续高 QPS 会耗尽本地端口**。`/api/v1/` 用 `set $vod_upstream …; proxy_pass http://$vod_upstream`（`nginx/templates/default.conf.template:59-70`），没有 upstream `keepalive`，每个请求一条新 TCP 连接；nginx 容器的临时端口 32768–60999（28232 个）在 TIME_WAIT 里压 60 秒，持续超过约 470 新连接/秒就报 `connect() … (99: Address not available)`（本次 40 分钟内 104010 条），返回 502，nginx 自己吃到约 4.5 核。直打 vod-api 同场景 0% 错误。开播目前被第 1 条卡在约 200 QPS，碰不到这里；第 1 条修完后这里会是下一道墙。
+3. **冷缓存回源卡在单进程 FastAPI**。回源路径是 nginx → Demo 的 `api` 服务 `/internal/origin`（`api/main.py:93-120`，同步函数 + 64 KB 同步生成器流式转发），`api/Dockerfile` 只起一个 uvicorn 进程。依据：并发 16 → 64 吞吐都在约 104~117 对象/秒（约 480~540 Mbit/s），P95 从约 300 ms 涨到约 1170 ms；api 稳定在约 0.6 核（单进程 + GIL），MinIO 只有 0.12~0.17 核。
+4. **分片命中路径没测到 nginx 的上限**：约 8.7k~9.1k QPS 时 nginx 只用约 1.5 核，k6 自己瞬时峰值约 4.5 核，加上被测栈，8 个逻辑核已接近用满。这只能说明「命中路径在这台机器上至少有约 9k QPS」，上限受压测机限制；「接收约 40 Gbit/s」是 Docker 虚拟机内的回环流量，不代表带宽。
+5. **转码**：1 个 worker 的 ffmpeg 不限线程，平均已用约 4 核（8 个逻辑核的一半），所以同机加副本的收益会很快见顶，留到第 4 步实测。
+
+#### 修瓶颈（第 2 步，2026-11-24 22:30–23:35）
+
+三项都经 Frank 确认后实施；每项单独生效、单独测，条件同基线（同一台机器、同一份数据、`loadtest/baseline.sh` 同样的预热与时长）。
+
+**② nginx → vod-api 连接复用**（`64144e0`）：`/api/v1/`、`/keys/v1/`、`/api/v1/qoe` 改走 `upstream vod_api_backend { zone; server vod-api:8001 resolve; keepalive 64; keepalive_timeout 15s; }`。`resolve` 保留了原来变量写法的目的（vod-api 换 IP 后 10 秒内跟上），多实例时轮询。先只重启 nginx、vod-api 不变，测：
+
+| 经 nginx 的租户 API `tenant_get` | 改前 | 改后 |
+|---|---|---|
+| 并发 16 | 1312.4 QPS，64.15% 502 | 2395.2 QPS，0% |
+| 并发 64 | 1360.1 QPS，65.45% 502 | 2431.2 QPS，0%，P99 68.7 ms |
+| nginx 平均核数 | 4.48 / 4.64 | 0.45 / 0.50 |
+| `Address not available` | 40 分钟 104010 条 | 0 条 |
+
+同时测的 `play_core` 没有变化（203.5 / 202.1 QPS）：它还卡在第 1 条。
+
+**① 开播用量 Redis 累加 + 定时写回**（`b36ea05`）：`UsageService.addPlay` 改为 Redis `HINCRBY`（`vod:usage:play:live:{day}`），`PlayUsageFlusher` 每 `VOD_USAGE_PLAY_FLUSH_INTERVAL_MS`（默认 10000）把它 `RENAME` 成快照，在一个事务里「`INSERT vod_usage_flush(batch_id)` 去重 + 累加 `vod_usage_daily`」，提交后删快照；Redis 没配或出错时照旧直接写库。`play_requests` 只用于控制台用量展示（「今日播放授权」），不参与配额；读到的值最多晚一个写回周期。在 ② 之上重建 vod-api 后测：
+
+| 场景 | 并发 | 改前 QPS / P50 | 改后 QPS / P50 | 改后主要 CPU（核） |
+|---|---|---|---|---|
+| Core 开播（经 nginx） | 16 | 201.3 / 76.9 ms | 2466.5 / 5.5 ms | vod-api 2.38，MySQL 0.95 |
+| 同上 | 64 | 205.4 / 308.3 ms | 3074.3 / 18.4 ms（P99 54.8） | vod-api 2.61，MySQL 1.12 |
+| Core 开播（直打 vod-api，诊断） | 16 / 64 | 202.4 / 167.4 | 2882.9 / 3833.1 | vod-api 2.57 / 3.10 |
+| Demo 开播 | 16 | 98.7 / 157.7 ms | 178.9 / 88.1 ms | **api 1.28**，vod-api 0.54 |
+| 同上 | 64 | 99.8 / 633.1 ms | 182.5 / 348.9 ms | **api 1.25** |
+
+Core 开播现在和只读租户 API（直打 2920 / 3088 QPS）同一量级，瓶颈回到 vod-api 自身 CPU 和 MySQL 读。Demo 开播涨到约 180 QPS 后不随并发增长，单进程的 Demo api 稳定在约 1.25 核，成了它的下一道墙（见 ③）。
+
+一致性核对（栈上，`GET /api/v1/usage`）：压测前 `play_requests` = 1208485；k6 32 并发 20 秒成功签出 47646 次（0 错误）；刚结束时读到 1251780（还有 4351 次在 Redis 里没写回），12 秒后读到 1256131，增量正好 47646。测试：`PlayUsageFlusherH2Test` 7 个、`PlayUsageFlusherMysqlTest` 8 个（真 MySQL 8.4，含两个实例同时写回同一快照只算一次）、`RedisPlayCounterTest` 3 个（真 Redis，8 线程 16000 次累加与另一实例不停快照并发，快照合计不丢不重）；`mvn test` 全部 183 个，0 失败 0 跳过。
+
+已知边界：Redis 自身重启且没开持久化时，还没写回的计数会丢（最多一个写回周期）；Compose 里的 Redis 目前没开 AOF。
+
+**③ Demo api 多副本**（`64144e0`）：`docker-compose.yml` 给 api 加 `deploy.replicas: ${API_REPLICAS:-1}`，nginx 的 `api_backend` 加 `zone` + `resolve`，每个副本都进轮询。`loadtest/scale_api.sh` 依次缩放到 1 / 2 / 4 个：
+
+| 场景 | 并发 | api × 1 | api × 2 | api × 4 |
+|---|---|---|---|---|
+| 冷缓存回源（3 轮，对象/秒） | 16 | 102.4 / 101.1 / 105.6 | 160.2 / 162.8 / 168.7 | 195.3 / 218.7 / 215.6 |
+| 同上 P95 ms | 16 | 334 / 348 / 316 | 273 / 272 / 215 | 211 / 197 / 171 |
+| 冷缓存回源 | 64 | 101.3 / 101.3 / 105.5 | 166.5 / 174.1 / **83.1** | 174.8 / 218.8 / 221.7 |
+| Demo 开播 QPS / P50 | 16 | 164.5 / 95.9 ms | 271.5 / 57.5 ms | 301.7 / 48.6 ms |
+| 同上 | 64 | 169.2 / 374.8 ms | 238.8 / 280.2 ms | 296.3 / 195.6 ms |
+| 每个 api 副本核数（冷缓存） | | 0.66 | 约 0.50 | 约 0.30 |
+
+负载在副本间是均匀的（每个副本核数几乎相同）。api × 2 并发 64 的第 3 轮只有 83.1 对象/秒，原因没查到，照实列出。api × 4 时每个副本只用约 0.3 核、MinIO 约 0.2 核，冷缓存吞吐不再按副本数线性增长，新的限制在哪里**没有定位**（候选：每轮只有 744 个对象、约 3.5 秒，启动开销占比大；nginx 把回源结果写进缓存卷的磁盘 I/O）。Demo 开播在 api × 4 时 vod-api 约 0.95 核、MySQL 约 0.6 核、每个 api 约 0.6 核，同样没有单一组件吃满；Demo 的 `db()` 每次查询都新建一条 MySQL 连接，是一个候选，但 Demo 是客户而不是 Core，本轮不改。
+
+**④ ApiKeyFilter 缓存**（`9dbd1eb`，Frank 2026-11-25 要求本轮做，先诊断再改）。`loadtest/keycache_compare.sh` 一次跑完诊断和前后对比：全部直打 vod-api（经 nginx 的单列），并发 64，各 60 秒，同一次启动里只切换 `LOADTEST_KEY_CACHE_TTL_MS` / `LOADTEST_RATELIMIT_ENABLED` 重建 vod-api。下表是第 2 遍（2026-11-25 01:48–02:08，期间抽查没有外部负载）：
+
+| 场景 | 缓存关 | 缓存关 + 限流关 | 缓存开（ttl 5000 ms） |
+|---|---|---|---|
+| `healthz`（不鉴权、不读库） | 16204.6 QPS，vod-api 约 2.2 核 | | |
+| `auth_only`（`GET /api/v1/uploads/config`，只过 ApiKeyFilter） | 6017.3，MySQL 1.25 核 | 7765.9，MySQL 1.50 | **11811.3，MySQL 0.01** |
+| `tenant_get`（鉴权 + 读资产） | 3487.4 / P99 49.0 ms | | **4653.3 / 38.1 ms（+33%）** |
+| `play_core`（鉴权 + 读资产 + 签 token） | 4129.8 / 40.1 ms，MySQL 1.36 | | **5655.4 / 30.3 ms（+37%），MySQL 0.79** |
+| 经 nginx `tenant_get` | 2858.1 | | **3731.1（+31%）** |
+| 经 nginx `play_core` | 3364.1 | | **4392.5（+31%）** |
+
+诊断依据：只加上鉴权，上限从 16.2k 掉到 6.0k；其中查 Key 表是大头（关掉限流也只有 7.8k），限流每请求一次的 Redis Lua 再从 7.8k 降到 6.0k。第 1 遍（01:27–01:46）和本机外部单元测试及我自己跑的测试重叠，数字偏低但方向一致（`auth_only` 5226.8 → 8089.4，`tenant_get` 2865.4 → 3781.5，经 nginx `tenant_get` 2365.0 → 2913.5），作废不用。
+
+失效语义（`vod.auth.ApiKeyCache`，`VOD_AUTH_KEY_CACHE_TTL_MS`，默认 5000，0 关闭）：Key 到期（`expires_at`）精确生效，不受 ttl 影响；本实例经管理接口撤销 / 轮换 Key、停用租户，提交后立即清该租户缓存；别的 vod-api 实例（或直接改库）最多晚 ttl；未知 / 无效 Key 不缓存；资产没有缓存，删除立即生效。测试：`ApiKeyCacheTest` 5 个（可控时钟）、`ApiKeyCacheH2Test` / `ApiKeyCacheMysqlTest` 各 7 个（整套 Spring 上下文，含「直接改库撤销 / 停用后 ≤ ttl + 0.5 s 变 401」「Key 1 秒后到期，2.2 秒时已 401、不等 3 秒 ttl」「删除资产立即 404」）；`mvn test` 202 个，0 失败 0 跳过。
+
+**Redis 开 AOF**（Frank 2026-11-25 要求）：`redis-server --appendonly yes --appendfsync everysec`，数据放 `redis-data` 卷。开播次数的暂存计数在 Redis 重启时最多丢约 1 秒。栈上确认 `CONFIG GET appendonly` = `yes`。
+
+#### Worker 副本数与平滑扩缩（第 3 步，2026-11-25）
+
+- **副本数**：`docker-compose.yml` 的 worker 加 `deploy.replicas: ${WORKER_REPLICAS:-1}`。栈上实测：`WORKER_REPLICAS=3 docker compose up -d` 起 3 个；不设回到 1 个；`--scale worker=2` 仍然起 2 个。
+- **优雅退出**（`worker/worker.py`）：SIGTERM / SIGINT 只置一个标志；pika 的 IO 循环每 0.5 秒检查一次，先 `basic_cancel` 不再领新任务（已经送到的消息 `nack` 退回），手上没有任务就退出。有任务时它继续做；`WORKER_STOP_GRACE_SECONDS`（默认 45）到点还没提交，就像围栏丢失一样杀掉 ffmpeg、停止上传，把自己的 WRITING 前缀置 GARBAGE，然后 `fencing.release_lease`：任务回 PENDING、`claim_version` +1、`attempts` −1（停机不消耗重试次数），消息 `nack(requeue)` 退回队列，别的 worker 立即领取。已经进入成功事务的不打断。compose `stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-60s}`，比宽限期多 15 秒用于放弃租约和退出。围栏不变：放弃后 `claim_version` 已变，旧进程的续租、改资产、失败收尾、成功提交、再次放弃全部写不进去。
+- **FFmpeg 线程数**：`WORKER_FFMPEG_THREADS`，> 0 时解码（`-threads` 在 `-i` 前）、滤镜图（`-filter_complex_threads`）、编码器（输出选项 `-threads`）都限到这个数；不设或 0 时命令与原来逐字相同（单测核对）。
+- **测试**：`scripts/test_fencing_mysql.py` 新增 `ReleaseLease` 4 个（真 MySQL 8.4：core / legacy 放弃后别人立即领到、旧版本六种写入全部被挡、已取消的任务不能放、刚放弃的任务不被 sweeper 误投），全文件 34 个通过；`scripts/test_worker_reliability.py` 新增 `GracefulShutdownTest` 8 个、`FfmpegThreadsTest` 2 个，全文件 49 个通过、0 跳过（worker 镜像里的 Python 3.12）。
+- **栈上**：空闲 worker `docker stop` 0.5 秒退出（exit 0，日志 `worker_stopping` → `worker_stopped`）。`scripts/fault_inject.py` 新增场景 `stop`：两个 worker、租约故意设成 600 秒、宽限期 5 秒，转码 60 秒片源时 `docker stop` 正在跑的那个 worker。结果（全部 7 个场景一起跑，2026-11-25）：
+
+```
+PASS kill / dup / minio / rabbitmq / cancel / gc （原有 6 个）
+PASS stop: asset 54=READY, job 52 SUCCEEDED claim_version 1->3 attempts=1; lease_released by old=1, old job_done=0,
+     starts=[('7df90bd9fd3b-1', 1), ('cad28c549578-1', 3)]; stop took 6.0s (exit 0), taken over after 6.2s
+     (limit grace 5s + 15s; lease 600s), READY after 20.8s
+7/7 scenarios passed
+```
+
+  单独跑 `--only stop` 一次：5.9 秒退出、6.1 秒被接手、20.7 秒 READY。本机没有 ffmpeg，`fault_inject.py` 改为在这种情况下用 worker 镜像里的 ffmpeg 生成同规格片源（断言不变）；宿主机按 CI 的做法 `pip install --user pymysql`。
+
+#### 横向扩展实测（第 4 步，2026-11-25 17:34–19:00）
+
+负载均衡（Frank 选定）：nginx `upstream vod_api_backend { zone; server vod-api:8001 resolve; keepalive 64; }`。nginx 每 10 秒向 Docker DNS（127.0.0.11）重新解析 `vod-api`，返回几个实例地址就在这几个地址间轮询，每个 worker 进程对每个实例各自保持长连接；不加新组件。
+
+**vod-api 1 / 2 / 3 实例**（`loadtest/scale_vodapi.sh`，经 nginx，各 60 秒）：
+
+| 实例数 | Core 开播 64 并发 | Core 开播 128 | 租户 API 64 | 租户 API 128 | 每个实例核数（开播 128） | 被测栈合计核数 |
+|---|---|---|---|---|---|---|
+| 1 | 3705.3 | 4442.9 | 3531.4 | 3521.2 | 2.78 | 4.53–4.92 |
+| 2 | 3114.2 | 4148.6 | 3330.6 | 3387.4 | 1.52 / 1.43 | 4.81–5.26 |
+| 3 | 2910.8 | 3757.3 | 3113.3 | 3184.9 | 1.07 / 1.06 / 1.01 | 4.95–5.41 |
+
+全部 0% 错误。**在这台机器上吞吐在 1 个实例时就不再增长，加实例反而略降。** 依据：vod-api 合计核数不随实例数增加（1 个实例约 2.7 核，3 个实例合计约 3.1 核），只是被分开；1 个实例、开播 128 并发时宿主机 `\Processor(_Total)\% Processor Time` 采样 92 / 93 / 95 / 95 / 92%（`% Processor Utility` 94–96%），4 核 8 线程已经满载（被测栈约 5 核 + k6 瞬时 1.1–1.4 核 + Docker 虚拟机）。多实例多出来的是进程间争抢和调度开销。64 并发的 2、3 实例两组里各实例核数不均（2.08 / 1.27，1.68 / 0.91 / 0.87），128 并发时均匀；原因没有查清，照实列出。vod-api 的横向扩展只有在实例分布到不同机器、压测机与被测栈分开时才能测出，本轮按约定只在开发机同机测，未验证。
+
+**多实例共享限流额度**（`loadtest/ratelimit_share.sh`，默认额度 50 rps / 突发 200，32 并发 × 30 秒，经 nginx）：
+
+```
+== vod-api x1: allowed(200)=1698 rejected=215781 expected_if_shared~1700 ratio=1.00
+   172.23.0.6  200=1698 429=215781
+== vod-api x3: allowed(200)=1697 rejected=125908 expected_if_shared~1700 ratio=1.00
+   172.23.0.10 200=559 429=41976 / 172.23.0.6 200=562 429=41973 / 172.23.0.11 200=576 429=41959
+```
+
+3 个实例合计放行 1697 次，与 1 个实例（1698）和「突发 + 速率 × 时长」（1700）一致，额度没有乘以 3；每个实例收到的请求几乎相同（约 4.2 万），轮询是均匀的。
+
+**Worker 副本数 × FFmpeg 线程数**（`loadtest/worker_matrix.sh`，每个组合 12 个 30 秒 720x1280 片源同时上传，全部 96 个任务成功）：
+
+| 副本 × 线程（0 = 不限） | 任务/分钟 | 片源分钟/分钟 | 单任务转码 P50 | 排队 P50 | worker 合计核数 | 被测栈合计核数 |
+|---|---|---|---|---|---|---|
+| 1 × 0 | 8.12 | 4.06 | 7.2 s | 40.7 s | 4.18 | 4.60 |
+| 2 × 0 | 9.54 | 4.77 | 12.3 s | 32.4 s | 5.18 | 5.64 |
+| 3 × 0 | 10.09 | 5.05 | 17.4 s | 27.3 s | 5.58 | 5.99 |
+| 4 × 0 | 10.28 | 5.14 | 22.9 s | 23.9 s | 5.74 | 6.14 |
+| 6 × 0 | 10.34 | 5.17 | 34.5 s | 17.9 s | 5.80 | 6.20 |
+| 8 × 1 | **10.62** | 5.31 | 44.9 s | 0.3 s | 5.73 | 6.12 |
+| 4 × 2 | 10.39 | 5.20 | 22.8 s | 23.4 s | 5.80 | 6.23 |
+| 2 × 4 | 9.66 | 4.83 | 12.4 s | 31.0 s | 5.21 | 5.61 |
+
+吞吐最高的是 8 × 1（10.62 任务/分钟，比 1 × 0 高 31%），但单任务要 45 秒；拐点在 2–3 个副本：1 → 2 个 +17%，2 → 3 个 +6%，之后 +2%、+1%。原因：1 个 worker 不限线程时 ffmpeg 已用约 4.2 核；3 个副本以上 worker 合计稳定在约 5.6–5.8 核、被测栈约 6.1–6.2 核，加上 Docker 虚拟机开销，宿主机（4 核 8 线程，超线程的第二个线程收益有限）已经满载。每组只有 12 个任务、约 70 秒，最后一批任务时部分 worker 空闲，绝对数字偏保守。
+
+#### 文档（第 5 步）
+
+- [docs/capacity.md](docs/capacity.md)：实测底数 A1–A13（每个注明来源）、假设 H1–H8、公式，以及两组**示例**（1 万在线 / 每天 100 小时、10 万在线 / 每天 1000 小时，不是目标，目标没拍板）推算 vod-api 实例数、worker 核数、带宽、存储、MySQL QPS，每个数标「实测」或「推算」。
+- [docs/design-qa.md](docs/design-qa.md)：需求列的 8 个追问，每条指向代码、测试、故障注入场景或压测数据；没证据的标「设计上」或「未验证」。
+
+#### 对照「怎么算整体做完」
+
+| # | 条目 | 状态 | 证据 |
+|---|---|---|---|
+| 1 | 三条路径的压测脚本可重跑，基线数据和机器配置记下来 | 做完 | `loadtest/`（命令见本节「怎么跑」）；「单机基线」表；每次运行的 `env.txt` 记机器、Docker、k6 digest、提交号 |
+| 2 | 至少一项瓶颈有同条件前后对比；缓存类改动的失效延迟有测试覆盖 | 做完 | ① 开播用量 201 → 2467 QPS；② nginx 连接复用 64% 502 → 0%；③ api 多副本冷缓存约 103 → 210 对象/秒；④ Key 缓存 `auth_only` 6017 → 11811 QPS。失效延迟：`ApiKeyCache*Test`（H2 + MySQL）、`PlayUsageFlusher*Test`、`RedisPlayCounterTest`；栈上用量一致性核对 |
+| 3 | `WORKER_REPLICAS` 生效；停掉一个 worker，任务在宽限时间加少量余量内由别的 worker 完成；新场景通过；原有 6 个仍通过 | 做完 | 栈上 `WORKER_REPLICAS=3` 起 3 个；`fault_inject.py` 7/7（`stop`：6.2 秒被接手，租约 600 秒） |
+| 4 | vod-api 1 / 2 / 3 实例和 worker 不同组合的吞吐，增长停止的位置和原因 | 做完（单机） | 「横向扩展实测」：vod-api 在 1 个实例时就被宿主机 CPU 卡住（采样 92–96%）；worker 拐点 2–3 个副本；限流额度 3 实例共享（1697 ≈ 1698）。多机扩展**未验证**（约定只在开发机同机测） |
+| 5 | `docs/capacity.md`、`docs/design-qa.md` 写完 | 做完 | 见上 |
+| 6 | 现有检查不退步 | 做完 | 见下方「回归（第 6 步）」 |
+
+**没测 / 没做的**（照实列出）：
+
+- 真实片源的转码吞吐（只用了 `testsrc2` 合成画面）；`/keys/v1/` 取 key 的吞吐；Demo 开播之外 Demo 自身的 MySQL 查询量。
+- nginx 命中路径的上限（同机 k6 先到顶）；真实网卡带宽。
+- vod-api / worker 跨机器的横向扩展线性度。
+- 冷缓存 4 个 api 副本后增长变缓、64 并发时 vod-api 多实例负载不均，两处原因没定位。
+- Key 撤销的 Compose 栈上计时没单独做（需要管理员口令登录；用 Spring 集成测试在 H2 / MySQL 上覆盖了同样的判定，见 `ApiKeyCache*Test`）。
+
+#### 回归（第 6 步，2026-11-27，代码提交 `96e028a`；之后的 `c19b960` 只改测试）
+
+全新的 Compose 栈：`COMPOSE_PROJECT_NAME=drama-vod-live`，`COMPOSE_FILE` 与 `compose-live.yml` 相同（base + platform-live + media-live + lifecycle-live），另叠一个不提交的本机端口覆盖（上传口 19000、Redis 16379、MinIO 控制台 19001，`PUBLIC_UPLOAD_ENDPOINT` 跟着改）；全新数据卷；`.env` 用仓库里已有的那份。不叠压测的限流额度。
+
+| 项 | 结果 | 说明 |
+|---|---|---|
+| `mvn test`（H2 + MySQL 8.4） | **202 / 202**，38 个测试类，0 跳过 | surefire 统计：`MysqlSemanticsTest` 5、`Phase5MysqlTest` 4、`Phase6MysqlTest` 4、`AssetLifecycleMysqlTest` 3、`PlayUsageFlusherMysqlTest` 8、`ApiKeyCacheMysqlTest` 7、`RedisPlayCounterTest` 3，全部真跑；MySQL 用一次性 `mysql:8.4` 容器，Redis 用栈里的 15 号库 |
+| `contract_check.py` + 全部 `scripts/test_*.py` | **13 / 13 个脚本通过**，输出里没有 `skipped=` | `test_api_playback` 15、`test_dlq` 6、`test_fencing_mysql` 34、`test_output_gc` 9、`test_poster` 16、`test_transcode_template` 3、`test_worker_fencing` 7、`test_worker_reliability` 49 个用例；`contract_check`、`test_bridge`、`test_hls_verify`、`test_playback_contract`、`test_vod_client` 为 ok。按 CI 的 python job 在 Python 3.12（worker 镜像）+ api / worker requirements + httpx 里跑。第一次跑 `test_playback_contract` 1 项失败：它写死了 `/keys/v1/` 里要有 `set $vod_upstream vod-api:8001;`，正是第 2 步 ② 换掉的写法；改为核对 `proxy_pass http://vod_api_backend;` 且该 upstream 指向 `vod-api:8001`、带 keepalive，其他条件不变（`c19b960`），重跑通过 |
+| 控制台 `npm ci && npm run build` | 不适用 | 本分支没有改 `console/` 和 `nginx/html/vod-console/`（`git diff 0f66e72 -- console nginx/html/vod-console` 为空） |
+| `e2e.py` | **47 / 47** | |
+| `playback_live.py` | **30 / 30** | |
+| `platform_live.py` | **39 / 39** | 第一次跑时仓库里的 `.env` 没有 `VOD_ADMIN_USERNAME` / `VOD_ADMIN_PASSWORD`、栈里没有管理员，没跑；2026-11-30 经 Frank 同意在 `.env` 末尾追加（用户名 `ops`，口令 `openssl rand -hex 32`，不提交），只重建 vod-api 让它建管理员后补跑。补跑时栈上已经跑过其余脚本和故障注入，顺序与 CI 不同 |
+| `media_live.py` | **27 / 27** | |
+| `lifecycle_live.py` | **28 / 28** | |
+| `core_live.py` | **5 PASS，0 FAIL**，exit 0 | CI 用 host 网络的一次性 worker 容器；Docker Desktop 上 host 网络不通宿主机端口，改为 Compose 网络里的一次性 worker 容器，容器内用一个小 TCP 转发把 `localhost:19000` 接到 `nginx:9000`（预签名的 Host 头不变）；脚本与断言未改 |
+| `drama_vod_live.py` | **4 PASS，0 FAIL**，exit 0 | 同上 |
+| `browser_check.py` | 原脚本 exit 1；本地副本 exit 0，打印 `firstFrameMs=489`、播放到 10.7 秒 | 原脚本写死 Linux 的 `/tmp/cdp`、只等 10 秒，Windows 上 10 秒内连不上 Chrome 调试端口（`tabs` 未定义）。按已知坑用本地副本：只把 `--user-data-dir` 换成临时目录、等待改为 60 秒，其余逐字相同（脚本本身不做断言，只打印状态）。播放中出现过一次 hls.js `bufferSeekOverHole`，随后切到 360p 继续播放 |
+| `console_live.py` | **61 / 61** | 同 `platform_live.py`，加管理员后补跑 |
+| `player_live.py` | **11 / 11** | 浏览器用本机 Chrome（`CHROME_BIN`） |
+| `fault_inject.py`（含新场景 `stop`） | **7 / 7** | 在这个回归栈上跑；`stop`：6.0 秒退出、被另一个 worker 接手，`claim_version` 1→3，`attempts`=1 |
+
+宿主机工具（不入库）：按 CI 装 `pymysql`、`boto3`、`playwright`（只用 Python 包，浏览器用本机 Chrome）；ffmpeg 用 PyPI 的 `imageio-ffmpeg` 带的 Windows 版（GitHub 在这台机器上连不上）。
+
+附带发现：`scripts/nginx_local_check.py`（不在 CI 列表里）在 nginx:1.27 容器里跑是 28 / 46，从 `main` 导出的同一脚本和模板在同一环境里也是 28 / 46、失败项相同，属于这个运行环境的问题，不是本分支引入的；本分支只把它替换 `server api:8000` 的写法适配到新的 `resolve` 参数。
+
+为什么不用 `docker stats` 的 CPU 当结论：它是瞬时样本。RabbitMQ 空闲时 `docker stats` 能读到 141%，按 cgroup 累计算 20 秒平均只有 0.42 核，主要是每 5 秒一次、每次约 0.6 秒的 `rabbitmq-diagnostics ping` 健康检查。
+
+## 路线 C：Demo 迁到视频云（`plan/demo-on-core`，从 `plan/asset-lifecycle` 叠出，2026-11-21 已合并到 `main`）
 
 ### 为什么
 
@@ -65,7 +379,7 @@ CI 的 Compose live 工作流加了 `player_live.py` 和一次性的 `DEMO_SESSI
 - 原生 HLS 改写在真 iPhone / Safari 上没有测过，只用 ffmpeg 不带请求头的方式验证了同一份播放列表。
 - 重建 api 容器后 Nginx 要 `docker compose restart nginx`：Nginx 里旧 Demo 的 upstream 只在启动时解析一次（原来就如此，`/hls/` 回源的缓存与 Range 行为依赖它，这次没改）。
 
-## 路线 B：资产生命周期（`plan/asset-lifecycle`，从 `plan/live-verify` 叠出，未合并）
+## 路线 B：资产生命周期（`plan/asset-lifecycle`，从 `plan/live-verify` 叠出，2026-11-21 已合并到 `main`）
 
 ### 为什么
 
@@ -136,7 +450,7 @@ CI 的 Compose live 工作流加了 `player_live.py` 和一次性的 `DEMO_SESSI
 - 已删除资产没有 Webhook 事件（`asset.deleted` 未做）。
 - `created_at` 对 V14 之前的资产不准确。
 
-## 路线 A：在 Compose 栈上把账还清（`plan/live-verify`，未合并）
+## 路线 A：在 Compose 栈上把账还清（`plan/live-verify`，2026-11-21 已合并到 `main`）
 
 基线 `main` = `c102205`（控制台改版已合并）。目标：Phase 3–6 和控制台改版各节「没跑」清单里、需要整套 Docker Compose 的检查全部真跑一遍；跑出来的问题就地修；以后由 CI 自动跑。后续 B（资产生命周期）、C（Demo 迁到 Core）的分支从本分支往下叠，合并时请按 A → B → C 的顺序。
 

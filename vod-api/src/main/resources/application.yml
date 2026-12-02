@@ -98,6 +98,12 @@ vod:
     seed-password: ${VOD_ADMIN_PASSWORD:}
     # 新建/轮换 API Key 的最长有效期（秒）；0 表示允许不过期。
     max-key-ttl-seconds: ${VOD_ADMIN_MAX_KEY_TTL_SECONDS:0}
+  # plan/capacity：租户 API Key 的进程内缓存（vod.auth.ApiKeyCache）。key-cache-ttl-ms 就是「撤销 Key / 停用租户后，
+  # 别的 vod-api 实例最多多久才生效」的上限；本实例经管理接口操作时提交后立即生效；Key 到期（expires_at）精确生效。
+  # 0 关闭缓存（每个请求查库）。默认值只是开发默认，不是基准或承诺。
+  auth:
+    key-cache-ttl-ms: ${VOD_AUTH_KEY_CACHE_TTL_MS:5000}
+    key-cache-max-entries: ${VOD_AUTH_KEY_CACHE_MAX_ENTRIES:10000}
   ratelimit:
     enabled: ${VOD_RATELIMIT_ENABLED:true}
     # 配了就用 Redis 计数（多实例共享）；为空用进程内存桶，只对单实例有效。
@@ -116,6 +122,14 @@ vod:
       burst: ${VOD_RATELIMIT_WEBHOOK_BURST:20}
   usage:
     max-history-days: ${VOD_USAGE_MAX_HISTORY_DAYS:90}
+    # plan/capacity：开播次数（play_requests）先在 Redis 累加，定时写回 MySQL；GET /api/v1/usage 最多晚一个写回周期。
+    # redis-url 为空或 enabled=false 时每次开播直接写库（原行为）；Redis 出错时自动退回直接写库。
+    play-counter:
+      enabled: ${VOD_USAGE_PLAY_COUNTER_ENABLED:true}
+      redis-url: ${VOD_USAGE_PLAY_REDIS_URL:${REDIS_URL:}}
+      redis-timeout-ms: ${VOD_USAGE_PLAY_REDIS_TIMEOUT_MS:200}
+      flush-interval-ms: ${VOD_USAGE_PLAY_FLUSH_INTERVAL_MS:10000}
+      flush-retention-seconds: ${VOD_USAGE_PLAY_FLUSH_RETENTION_SECONDS:86400}
   idempotency:
     ttl-seconds: ${VOD_IDEMPOTENCY_TTL_SECONDS:86400}
   jobs:

@@ -115,7 +115,7 @@ def render(tmp, ports, env_overrides):
         raise SystemExit(f"template variables without values: {left}")
     text = (text.replace("listen 8080;", f"listen 127.0.0.1:{ports['http']};")
             .replace("listen 9000;", f"listen 127.0.0.1:{ports['upload']};")
-            .replace("server api:8000;", f"server 127.0.0.1:{ports['origin']};")
+            .replace("server api:8000", f"server 127.0.0.1:{ports['origin']}")  # plan/capacity：现在带 resolve
             .replace("server minio:9000;", f"server 127.0.0.1:{ports['origin']};")
             .replace("vod-api:8001", f"127.0.0.1:{ports['vodapi']}")
             .replace("/var/cache/nginx/hls", os.path.join(tmp, "cache"))

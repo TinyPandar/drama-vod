@@ -1,0 +1,16 @@
+# 压测专用叠加文件（plan/capacity）。只改压测需要的配置，不改产品默认值：
+#
+#   COMPOSE_FILE=docker-compose.yml:loadtest/docker-compose.loadtest.yml
+#
+# 租户限流默认 50 rps / 突发 200（vod/ratelimit/RateLimiter.java）。压测要量的是开播和租户 API 本身能跑多快，
+# 不是限流把请求挡成 429 的速度，所以这里把租户额度调到压不满的程度。限流代码仍然照常执行（每个请求一次 Redis Lua），
+# 只是不会拒绝；这部分开销算在结果里。验证多实例共享额度时（第 4 步）不要叠这个文件，或把 LOADTEST_TENANT_RPS 调小。
+services:
+  vod-api:
+    environment:
+      VOD_RATELIMIT_TENANT_RPS: ${LOADTEST_TENANT_RPS:-1000000}
+      VOD_RATELIMIT_TENANT_BURST: ${LOADTEST_TENANT_BURST:-1000000}
+      # 诊断用：LOADTEST_RATELIMIT_ENABLED=false 关掉限流，把「查 Key 表」和「限流的 Redis Lua」两部分开销拆开量
+      VOD_RATELIMIT_ENABLED: ${LOADTEST_RATELIMIT_ENABLED:-true}
+      # 诊断用：LOADTEST_KEY_CACHE_TTL_MS=0 关掉 Key 缓存，做缓存前后同条件对比
+      VOD_AUTH_KEY_CACHE_TTL_MS: ${LOADTEST_KEY_CACHE_TTL_MS:-5000}

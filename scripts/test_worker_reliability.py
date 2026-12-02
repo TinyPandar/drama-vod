@@ -307,8 +307,8 @@ def fake_hls(cmd, timeout=None, stop=None, fail_code=None):
     return ""
 
 
-class ProcessTest(unittest.TestCase):
-    """process() 编排：数据库、对象存储、ffmpeg 全是假的。"""
+class ProcessHarness(unittest.TestCase):
+    """process() 编排：数据库、对象存储、ffmpeg 全是假的（只放辅助方法，用例在子类里）。"""
 
     def setUp(self):
         self.calls = {"commit_success": [], "record_failure": [], "apply_failure": []}
@@ -345,6 +345,8 @@ class ProcessTest(unittest.TestCase):
     def prefix_sql(self):
         return [(sql, params) for sql, params in self.cursor.calls if "vod_output_prefix" in sql]
 
+
+class ProcessTest(ProcessHarness):
     def test_success_uploads_master_last_and_commits(self):
         res, conn = self.run_process(101)
         self.assertEqual(res, "ok")
@@ -557,6 +559,139 @@ class RunTest(unittest.TestCase):
 
     def test_heartbeat_config_is_clamped_below_lease(self):
         self.assertLessEqual(worker.HEARTBEAT_SEC * 3, max(3, worker.LEASE_SEC))
+
+
+class FakeChannel:
+    def __init__(self):
+        self.acks, self.nacks, self.published, self.stopped = [], [], [], 0
+
+    def basic_ack(self, tag):
+        self.acks.append(tag)
+
+    def basic_nack(self, tag, requeue=False):
+        self.nacks.append((tag, requeue))
+
+    def stop_consuming(self):
+        self.stopped += 1
+
+
+class GracefulShutdownTest(ProcessHarness):
+    """plan/capacity：SIGTERM 后不再领新任务；宽限期内做完照常提交，做不完杀 ffmpeg、放弃租约、消息退回队列。"""
+
+    def setUp(self):
+        super().setUp()
+        self.released = []
+
+    def tearDown(self):
+        worker.STOPPING.clear()
+        worker._stop_deadline[0] = None
+        worker._active[0] = 0
+
+    def stop(self, grace):
+        with patched(STOP_GRACE_SEC=grace):
+            worker.request_stop()
+
+    def release(self, ok=True):
+        def fake(c, origin, job_id, version):
+            self.released.append((origin, job_id, version))
+            return ok
+        return fake
+
+    def test_request_stop_sets_deadline_once(self):
+        t0 = time.monotonic()
+        self.stop(30)
+        first = worker._stop_deadline[0]
+        self.assertTrue(worker.STOPPING.is_set())
+        self.assertAlmostEqual(first - t0, 30, delta=1)
+        self.stop(1)  # 第二个信号不缩短宽限期
+        self.assertEqual(worker._stop_deadline[0], first)
+
+    def test_grace_expired_kills_ffmpeg_releases_lease(self):
+        self.stop(0)
+        before = metric_value(worker.RELEASED)
+        t0 = time.time()
+        res, conn = self.run_process(201, run=worker.run, build_ffmpeg=lambda *a: ["sleep", "30"],
+                                     release_lease=self.release())
+        self.assertEqual(res, "release")
+        self.assertLess(time.time() - t0, 10, "不等 ffmpeg 跑完")
+        self.assertEqual(self.released, [("core", 201, 2)], "带着自己的 claim_version 放弃")
+        self.assertEqual(self.calls["commit_success"], [])
+        self.assertEqual(self.calls["record_failure"], [], "停机不算失败，不进重试 / 死信")
+        self.assertEqual(self.s3.uploaded, [])
+        self.assertEqual(metric_value(worker.RELEASED), before + 1)
+
+    def test_grace_expired_after_ffmpeg_releases_before_upload(self):
+        def expire_then_upload(*a, **k):
+            worker._stop_deadline[0] = time.monotonic() - 1  # ffmpeg 刚跑完时宽限期到点：上传前的围栏复核会停下
+            time.sleep(worker.POLL_SEC * 3)
+            return fake_hls(*a, **k)
+        worker.STOPPING.set()
+        worker._stop_deadline[0] = time.monotonic() + 3600
+        res, _ = self.run_process(202, run=expire_then_upload, release_lease=self.release())
+        self.assertEqual(res, "release")
+        self.assertNotIn("assets/v1/7/202-2/master.m3u8", self.s3.uploaded)
+        self.assertEqual(self.calls["commit_success"], [])
+
+    def test_job_finishing_within_grace_commits_normally(self):
+        self.stop(3600)
+        res, _ = self.run_process(203, release_lease=self.release())
+        self.assertEqual(res, "ok")
+        self.assertEqual(self.released, [])
+        self.assertEqual(len(self.calls["commit_success"]), 1)
+
+    def test_release_fails_when_fence_already_lost(self):
+        self.stop(0)
+        res, _ = self.run_process(204, run=worker.run, build_ffmpeg=lambda *a: ["sleep", "30"],
+                                  release_lease=self.release(ok=False))
+        self.assertEqual(res, "drop")
+
+    def test_finish_release_requeues_and_stops_when_idle(self):
+        ch, method = FakeChannel(), types.SimpleNamespace(delivery_tag=9)
+        worker._active[0] = 1
+        worker.STOPPING.set()
+        worker.finish(ch, method, {"job_id": 1}, "release")
+        self.assertEqual(ch.nacks, [(9, True)])
+        self.assertEqual(ch.acks, [])
+        self.assertEqual(worker._active[0], 0)
+        self.assertEqual(ch.stopped, 1, "最后一个任务收尾后退出 start_consuming")
+
+    def test_finish_ok_while_running_does_not_stop(self):
+        ch, method = FakeChannel(), types.SimpleNamespace(delivery_tag=3)
+        worker._active[0] = 1
+        worker.finish(ch, method, {"job_id": 1}, "ok")
+        self.assertEqual(ch.acks, [3])
+        self.assertEqual(ch.stopped, 0)
+
+    def test_message_arriving_after_stop_is_requeued_not_started(self):
+        ch, method = FakeChannel(), types.SimpleNamespace(delivery_tag=5)
+        ch.connection = None
+        worker.STOPPING.set()
+        started = []
+        with patched(process=lambda *a: started.append(a) or "ok"):
+            worker.on_message(ch, method, None, b'{"job_id": 1, "origin": "core"}')
+        self.assertEqual(ch.nacks, [(5, True)])
+        self.assertEqual(started, [])
+        self.assertEqual(worker._active[0], 0)
+
+
+class FfmpegThreadsTest(unittest.TestCase):
+    LADDER = [("720p", 720, 2500), ("360p", 360, 600)]
+
+    def test_default_command_is_unchanged(self):
+        cmd = worker.build_ffmpeg("s", "o", self.LADDER, True, None, True, threads=0)
+        self.assertNotIn("-threads", cmd)
+        self.assertNotIn("-filter_complex_threads", cmd)
+        self.assertEqual(cmd[:6], ["ffmpeg", "-y", "-v", "error", "-i", "s"])
+        self.assertEqual(worker.FFMPEG_THREADS == 0, "-threads" not in worker.build_ffmpeg(
+            "s", "o", self.LADDER, True, None, True), "环境变量没设时与原命令一致")
+
+    def test_threads_limit_decode_filter_and_encoders(self):
+        cmd = worker.build_ffmpeg("s", "o", self.LADDER, True, None, True, threads=2)
+        self.assertEqual(cmd[4:8], ["-threads", "2", "-i", "s"], "解码线程放在 -i 之前")
+        self.assertEqual(cmd[cmd.index("-filter_complex_threads") + 1], "2")
+        outputs = [i for i, x in enumerate(cmd) if x == "-threads"]
+        self.assertEqual(len(outputs), 2)
+        self.assertLess(outputs[1], cmd.index("-f"), "编码器线程是输出选项")
 
 
 if __name__ == "__main__":

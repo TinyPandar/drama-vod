@@ -13,16 +13,19 @@ import java.io.IOException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 @Component
 public class ApiKeyFilter extends OncePerRequestFilter {
     public static final String ATTR = "vod.tenant";
     private final JdbcTemplate jdbc;
     private final RateLimiter limiter;
+    private final ApiKeyCache cache;
 
-    public ApiKeyFilter(JdbcTemplate jdbc, RateLimiter limiter) {
+    public ApiKeyFilter(JdbcTemplate jdbc, RateLimiter limiter, ApiKeyCache cache) {
         this.jdbc = jdbc;
         this.limiter = limiter;
+        this.cache = cache;
     }
 
     @Override
@@ -44,19 +47,29 @@ public class ApiKeyFilter extends OncePerRequestFilter {
             denied(response);
             return;
         }
-        // expires_at 为 NULL 表示不过期；已过期、已撤销的 key 与未知 key 一样返回 401。
-        // Phase 5：租户被停用后它的所有 key 一起失效（租户行不存在的旧数据按启用处理）。
-        List<TenantPrincipal> rows = jdbc.query(
-                "SELECT c.tenant_id, c.scopes FROM vod_api_credential c LEFT JOIN vod_tenant t ON t.id = c.tenant_id "
-                        + "WHERE c.key_hash = ? AND c.status = 'ACTIVE' AND (c.expires_at IS NULL OR c.expires_at > ?) "
-                        + "AND COALESCE(t.status, 'ACTIVE') = 'ACTIVE'",
-                (rs, n) -> new TenantPrincipal(rs.getLong(1), rs.getString(2)),
-                ApiKeys.sha256(raw), Timestamp.from(Instant.now()));
-        if (rows.isEmpty()) {
-            denied(response);
-            return;
+        String hash = ApiKeys.sha256(raw);
+        // plan/capacity：先查进程内缓存（只存校验通过的 Key；撤销 / 停用最多晚 vod.auth.key-cache-ttl-ms，到期精确生效，见 ApiKeyCache）
+        TenantPrincipal principal = cache.get(hash);
+        if (principal == null) {
+            // expires_at 为 NULL 表示不过期；已过期、已撤销的 key 与未知 key 一样返回 401。
+            // Phase 5：租户被停用后它的所有 key 一起失效（租户行不存在的旧数据按启用处理）。
+            List<Map.Entry<TenantPrincipal, Long>> rows = jdbc.query(
+                    "SELECT c.tenant_id, c.scopes, c.expires_at FROM vod_api_credential c LEFT JOIN vod_tenant t ON t.id = c.tenant_id "
+                            + "WHERE c.key_hash = ? AND c.status = 'ACTIVE' AND (c.expires_at IS NULL OR c.expires_at > ?) "
+                            + "AND COALESCE(t.status, 'ACTIVE') = 'ACTIVE'",
+                    (rs, n) -> {
+                        Timestamp expires = rs.getTimestamp(3);
+                        return Map.entry(new TenantPrincipal(rs.getLong(1), rs.getString(2)),
+                                expires == null ? Long.MAX_VALUE : expires.getTime());
+                    },
+                    hash, Timestamp.from(Instant.now()));
+            if (rows.isEmpty()) {
+                denied(response);
+                return;
+            }
+            principal = rows.get(0).getKey();
+            cache.put(hash, principal, rows.get(0).getValue());
         }
-        TenantPrincipal principal = rows.get(0);
         // Phase 5：按租户限流（不是按 key），同一租户多把 key 共享额度。
         RateLimiter.Decision decision = limiter.tryAcquire("tenant", Long.toString(principal.tenantId()));
         if (!decision.allowed()) {
