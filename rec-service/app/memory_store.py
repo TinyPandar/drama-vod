@@ -49,13 +49,13 @@ class MemoryStore:
     def online_docs(self) -> list[DramaDoc]:
         return self.list_online(5000)
 
-    def add_events(self, events: list[dict]) -> tuple[int, int]:
-        inserted = 0
+    def add_events(self, events: list[dict]) -> tuple[list[dict], int]:
+        fresh = []
         for ev in events:
             if ev["event_id"] in self.events:
                 continue
             props = ev.get("props") or {}
-            self.events[ev["event_id"]] = {
+            stored = {
                 "event_id": ev["event_id"],
                 "event_type": ev["event_type"],
                 "user_id": ev.get("user_id"),
@@ -66,8 +66,9 @@ class MemoryStore:
                 "reported_at": _dt(ev.get("ts")) or _now(),
                 "props": props,
             }
-            inserted += 1
-        return inserted, len(events) - inserted
+            self.events[ev["event_id"]] = stored
+            fresh.append({**ev, "props": props})
+        return fresh, len(events) - len(fresh)
 
     def all_events(self) -> list[dict]:
         return list(self.events.values())

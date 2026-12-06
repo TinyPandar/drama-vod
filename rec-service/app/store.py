@@ -85,8 +85,8 @@ class Store(Protocol):
 
     def online_docs(self) -> list[DramaDoc]: ...
 
-    def add_events(self, events: list[dict]) -> tuple[int, int]:
-        """返回 (新写入, 重复)。event_id 是幂等键。"""
+    def add_events(self, events: list[dict]) -> tuple[list[dict], int]:
+        """返回（真正新写入的事件, 重复条数）。event_id 是幂等键，重复的不会重复计分。"""
         ...
 
     def aggregates(self, since: datetime) -> dict[int, DramaAggregate]: ...

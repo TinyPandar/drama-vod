@@ -193,12 +193,13 @@ class MySqlStore:
         return self.list_online(5000)
 
     # ---- 行为 ----
-    def add_events(self, events: list[dict]) -> tuple[int, int]:
+    def add_events(self, events: list[dict]) -> tuple[list[dict], int]:
+        """返回（真正新写入的事件, 重复条数）。event_id 是幂等键，重复的不会重复计分。"""
         if not events:
-            return 0, 0
+            return [], 0
 
         def run(cur):
-            inserted = 0
+            fresh = []
             for ev in events:
                 props = ev.get("props") or {}
                 cur.execute(
@@ -220,8 +221,9 @@ class MySqlStore:
                         json.dumps(props, ensure_ascii=False),
                     ),
                 )
-                inserted += cur.rowcount
-            return inserted, len(events) - inserted
+                if cur.rowcount:
+                    fresh.append(ev)
+            return fresh, len(events) - len(fresh)
 
         return self._run(run)
 

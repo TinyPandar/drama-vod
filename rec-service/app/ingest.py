@@ -63,9 +63,6 @@ class Ingestor:
                 continue
             seen.add(event.event_id)
             props = dict(event.props or {})
-            if event.event_type == "progress":
-                # progress 带 watch_ms / duration_ms，用来判断「看完」；也允许直接带 episode_no
-                props.setdefault("episode_no", event.props.get("episode_no"))
             rows.append(
                 {
                     "event_id": event.event_id,
@@ -78,24 +75,18 @@ class Ingestor:
                     "ts": event.ts,
                 }
             )
-        inserted, duplicates = self.store.add_events(rows)
-        if inserted:
-            self._refresh_hot_after(rows)
+        fresh, duplicates = self.store.add_events(rows)
+        if fresh:
+            # 只对真正新入库的事件加热度：重投同一条不能重复计分
+            self.cache.bump_events(fresh)
         log(
             "behavior_ingest",
             received=len(events),
-            inserted=inserted,
+            inserted=len(fresh),
             duplicate=duplicates + duplicates_in_batch,
         )
         return {
             "received": len(events),
-            "inserted": inserted,
+            "inserted": len(fresh),
             "duplicate": duplicates + duplicates_in_batch,
         }
-
-    def _refresh_hot_after(self, rows: list[dict]) -> None:
-        """事件落地后把热度增量和曝光/点击计数写进 Redis；Redis 挂了只记日志。"""
-        drama_ids = {r["drama_id"] for r in rows if r.get("drama_id")}
-        if not drama_ids:
-            return
-        self.cache.bump_events(rows)

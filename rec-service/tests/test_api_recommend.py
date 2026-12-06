@@ -181,6 +181,31 @@ def test_redis_down_falls_back_to_mysql(store, cache, settings):
     assert body["degraded"] is False
 
 
+def test_duplicate_events_do_not_double_count_heat(store, cache, settings):
+    """重投同一条事件不能重复加热度 —— 幂等不只是「不重复入库」。"""
+    from app.api import Runtime
+
+    runtime = Runtime(settings, store, cache)
+    event = {"event_id": "heat-1", "event_type": "play_start", "user_id": 1, "drama_id": 9}
+    calls = []
+    original = cache.bump_events
+    cache.bump_events = lambda rows: calls.append(list(rows)) or original(rows)
+    try:
+        first = runtime.ingestor.add_events([_event_model(event)])
+        second = runtime.ingestor.add_events([_event_model(event)])
+    finally:
+        cache.bump_events = original
+    assert first["inserted"] == 1
+    assert second["inserted"] == 0
+    assert len(calls) == 1  # 第二次没有任何新事件，不该再 bump
+
+
+def _event_model(payload: dict):
+    from app.models import BehaviorEvent
+
+    return BehaviorEvent(**payload)
+
+
 def _doc(drama_id: int, status: str = "ONLINE"):
     from datetime import datetime
 
