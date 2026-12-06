@@ -94,30 +94,38 @@ class MySqlStore:
     def _ensure_database(self) -> None:
         """已有数据卷不会重跑 initdb：这里补一次建库。
 
-        ``vod`` 用户没有 CREATE DATABASE 权限时建不出来，那就检查库是否已由 initdb 建好；
-        仍然没有就给一条明确的报错（而不是让第一条建表语句报 Unknown database）。
+        三种情况要能分清，否则日志会把人带偏：
+        - 连不上 MySQL（网络 / 认证）→ 直接报连接错误，别提「库不存在」；
+        - 连得上但没有 CREATE DATABASE 权限、且 initdb 已经建过库 → 正常继续；
+        - 连得上、没权限、库也确实不存在 → 报一句能照着做的提示。
         """
         try:
             conn = self._connect(use_db=False)
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        f"CREATE DATABASE IF NOT EXISTS `{self.settings.mysql_db}` DEFAULT CHARACTER SET utf8mb4"
-                    )
-            finally:
-                conn.close()
+        except Exception as exc:
+            raise RuntimeError(
+                f"cannot connect to MySQL at {self.settings.mysql_host}:{self.settings.mysql_port} "
+                f"as {self.settings.mysql_user!r}: {exc}"
+            ) from exc
+
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"CREATE DATABASE IF NOT EXISTS `{self.settings.mysql_db}` DEFAULT CHARACTER SET utf8mb4")
+            return
         except Exception as exc:
             log("rec_migrate_db", detail=f"cannot create database: {str(exc)[:160]}")
-            try:
-                conn = self._connect()
-                conn.close()
-            except Exception as inner:
-                raise RuntimeError(
-                    f"rec database {self.settings.mysql_db!r} is missing and cannot be created with "
-                    f"MYSQL_USER={self.settings.mysql_user!r}: {inner}. On an existing MySQL data volume run "
-                    f"`CREATE DATABASE {self.settings.mysql_db}; GRANT ALL PRIVILEGES ON {self.settings.mysql_db}.* "
-                    "TO 'vod'@'%';` as root once (see rec-service/README.md)."
-                ) from inner
+        finally:
+            conn.close()
+
+        try:
+            connect = self._connect()
+        except Exception as exc:
+            raise RuntimeError(
+                f"rec database {self.settings.mysql_db!r} is missing and cannot be created with "
+                f"MYSQL_USER={self.settings.mysql_user!r}: {exc}. On an existing MySQL data volume run "
+                f"`CREATE DATABASE {self.settings.mysql_db}; GRANT ALL PRIVILEGES ON {self.settings.mysql_db}.* "
+                "TO 'vod'@'%';` as root once (see rec-service/README.md)."
+            ) from exc
+        connect.close()
 
     def migrate(self) -> None:
         """执行 sql/*.sql。每句都带 IF NOT EXISTS，可以反复跑。"""

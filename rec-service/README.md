@@ -66,7 +66,7 @@ score = w_c*p_click + w_f*p_finish + w_n*p_next + w_p*p_pay + w_h*heat' + w_r*fr
 ```bash
 cd rec-service
 python3 -m pip install -r requirements-dev.txt
-python3 -m pytest                     # 59 个用例
+python3 -m pytest                     # 64 个用例
 ```
 
 HTTP 契约快照（仓库根目录，检查响应字段集合与错误码没跑偏）：
