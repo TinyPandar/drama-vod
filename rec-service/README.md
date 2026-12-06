@@ -66,7 +66,7 @@ score = w_c*p_click + w_f*p_finish + w_n*p_next + w_p*p_pay + w_h*heat' + w_r*fr
 ```bash
 cd rec-service
 python3 -m pip install -r requirements-dev.txt
-python3 -m pytest                     # 64 个用例
+python3 -m pytest                     # 65 个用例
 ```
 
 HTTP 契约快照（仓库根目录，检查响应字段集合与错误码没跑偏）：
@@ -173,3 +173,7 @@ rec-service/
   tests/            pytest
   Dockerfile
 ```
+
+## 依赖注意
+
+`requirements.txt` 里的 `cryptography` 是**运行时必需**的：MySQL 8 默认用 `caching_sha2_password` 认证，pymysql 走这条路径要用它做 RSA 加密，缺了服务在 compose 里一启动就退出，而单元测试（内存 store）不会发现。`api/`、`worker/` 也有同一个依赖，版本保持一致；`tests/test_requirements.py` 会静态检查这一点。

@@ -81,6 +81,21 @@ def main() -> int:
     second = call("/v1/catalog/upsert", catalog, headers)
     check("catalog upsert idempotent", second[1].get("created") is False, str(second))
 
+    # 第二部剧：让 related / next 真的有候选可返回，而不是在空目录上「通过」。
+    # Demo 还没接目录发布，所以这里由冒烟脚本自己准备数据。
+    sibling = {
+        "drama_id": 990002,
+        "title": "rec live 冒烟剧 2",
+        "status": "ONLINE",
+        "total_episodes": 8,
+        "tags": [],
+        "is_paid": False,
+        "free_episode_count": 8,
+        "published_at": "2026-11-20T00:00:00",
+        "updated_at": "2026-11-20T00:00:00",
+    }
+    check("sibling catalog upsert", call("/v1/catalog/upsert", sibling, headers)[0] == 200)
+
     events = {
         "events": [
             {
@@ -108,11 +123,20 @@ def main() -> int:
         status, body = call("/v1/recommend", {"scene": scene, "limit": 5, **extra}, headers)
         ok = status == 200 and isinstance(body.get("items"), list)
         check(f"recommend {scene} 200", ok, str(status))
-        if ok:
-            print(
-                f"     {scene}: {[(i['drama_id'], i['reason']) for i in body['items']][:5]} degraded={body['degraded']}"
-            )
-            if scene == "next" and body["items"]:
+        if not ok:
+            continue
+        print(f"     {scene}: {[(i['drama_id'], i['reason']) for i in body['items']][:5]} degraded={body['degraded']}")
+        if scene == "home":
+            # 目录里至少刚 upsert 过一部 ONLINE 剧，首页必须有结果
+            check("home returns the seeded drama", any(i["drama_id"] == 990001 for i in body["items"]))
+        if scene == "related":
+            # related 必须排除 seed 自己，并且在目录里还有别的剧时返回候选
+            check("related excludes the seed", all(i["drama_id"] != 990001 for i in body["items"]))
+            check("related returns a candidate", len(body["items"]) >= 1, str(len(body["items"])))
+        if scene == "next":
+            # next 的契约是「1 部 + 起始集号」，不允许返回多部
+            check("next returns exactly one item", len(body["items"]) == 1, str(len(body["items"])))
+            if body["items"]:
                 check("next item has start_episode_no", body["items"][0]["start_episode_no"] is not None)
 
     check("missing key is 401", call("/v1/recommend", {"scene": "home"})[0] == 401)

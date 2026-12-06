@@ -70,6 +70,12 @@ jobs:
           curl -fs localhost:8080/api/v1/healthz
           # rec-service 不参与播放链路，但它自己的健康检查要过；rec 起不来只影响推荐，不影响上面这些脚本
           for i in $(seq 60); do curl -fs localhost:8088/healthz && break; sleep 2; done
+          # rec-service 起不来时把它的日志单独打出来，不然「healthz 没通」看不出是缺依赖还是连不上库
+          if ! curl -fs localhost:8088/healthz; then
+            echo "::error::rec-service /healthz never became ready"
+            docker compose logs --no-color --tail 200 rec-service
+            exit 1
+          fi
           curl -fs localhost:8088/healthz
       - name: 验收脚本
         run: |

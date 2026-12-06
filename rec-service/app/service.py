@@ -247,9 +247,12 @@ class RecommendService:
         if req.seed_drama_id:
             exclude.add(req.seed_drama_id)
         docs = {doc.drama_id: doc for doc in self.store.online_docs()}
+        # 取行数要按「过滤后还想要 want 条」放大：seed / 已排除的剧可能正好排在热榜最前面，
+        # 只取 want 行会在剔掉它们之后变成空结果。
+        fetch = max(want + len(exclude), want) * 4
         out: list[RankedItem] = []
         seen: set[int] = set()
-        for source, rows in (("hot", self.recaller.heat_rows(want)), ("new", self.recaller.new_rows(want))):
+        for source, rows in (("hot", self.recaller.heat_rows(fetch)), ("new", self.recaller.new_rows(fetch))):
             for drama_id, score in rows:
                 if drama_id in seen or drama_id in exclude or drama_id not in docs:
                     continue

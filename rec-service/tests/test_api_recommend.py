@@ -206,6 +206,23 @@ def _event_model(payload: dict):
     return BehaviorEvent(**payload)
 
 
+def test_fallback_does_not_return_empty_when_seed_tops_the_hot_list(store, cache, settings):
+    """seed 排在热榜第一时，兜底也不能因为「取 want 行再剔掉 seed」而返回空。"""
+    from app.models import RecommendRequest
+    from app.service import RecommendContext, RecommendService
+
+    for drama_id in (1, 2, 3):
+        store.upsert_catalog(_doc(drama_id))
+    # 1 是 seed 且热度最高，2/3 排在后面
+    store.save_heat({1: 100.0, 2: 50.0, 3: 10.0})
+    cache.set_heat({1: 100.0, 2: 50.0, 3: 10.0})
+
+    service = RecommendService(store, cache, settings)
+    ctx = RecommendContext(request=RecommendRequest(scene="next", seed_drama_id=1))
+    items = service._fallback_items(RecommendRequest(scene="next", seed_drama_id=1, limit=1), 1, ctx)
+    assert [i.drama_id for i in items] == [2]
+
+
 def _doc(drama_id: int, status: str = "ONLINE"):
     from datetime import datetime
 
