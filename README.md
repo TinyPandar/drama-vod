@@ -680,7 +680,7 @@ PASS stop: asset 54=READY, job 52 SUCCEEDED claim_version 1->3 attempts=1; lease
 
 CI 的 Compose live 工作流加了 `player_live.py` 和一次性的 `DEMO_SESSION_SECRET`。
 
-### 已知边界
+## 已知边界
 
 - 账号只有用户名口令，没有找回口令、邮箱或手机验证；金币只能注册时获得，没有充值。会话 token 不能单独吊销（只能换 `DEMO_SESSION_SECRET` 或等过期）。
 - 对账靠轮询，没有用 Webhook：Demo 在内网（`http://api:8000`），Core 的 SSRF 检查会拒绝这种地址。换成 Webhook 需要 Demo 有公网 HTTPS 地址。
@@ -1908,6 +1908,7 @@ docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" worker python /s
 - `api/`：FastAPI Drama Demo、旧版上传/播放接口和 Core 适配器。
 - `vod-api/`：Java 21 控制面、Flyway 数据库迁移及测试。
 - `worker/`：共享转码 Worker，处理旧版和 Core 任务。
+- `rec-service/`：独立推荐域服务（Python/FastAPI，见下文「推荐域服务」）。不参与播放链路。
 - `console/`：Vue + TypeScript 管理控制台源代码。
 - `nginx/html/`：短剧播放页及已构建的控制台静态文件。
 - `mysql/`、`docker-compose.yml`：数据结构和本地服务编排。
@@ -1940,6 +1941,7 @@ docker compose --profile obs up -d prometheus
 | http://localhost:9001 | MinIO 控制台 |
 | http://localhost:15672 | RabbitMQ 管理台 |
 | http://localhost:9090 | Prometheus（需启用 `obs` profile） |
+| http://localhost:8088 | 推荐域服务 rec-service（内部接口，需要 `X-Rec-Service-Key`） |
 
 网页静态文件挂载自 `nginx/html`，更新后刷新即可。修改 API 或 Worker 后运行 `docker compose up -d --build api worker vod-api`。控制台源代码位于 `console/`；运行 `npm ci && npm run build` 会更新 `nginx/html/vod-console/`。手机访问请使用运行 Docker 主机的局域网地址。
 
@@ -1963,6 +1965,8 @@ python scripts/test_dlq.py
 python scripts/test_output_gc.py
 python scripts/test_playback_contract.py
 python scripts/test_api_playback.py         # Python 3.10+，需要 fastapi、httpx
+python3 -m pytest -c rec-service/pytest.ini rec-service   # 推荐域服务，不连 MySQL/Redis/RabbitMQ
+python scripts/test_rec_contract.py         # 推荐域 HTTP 契约快照
 python scripts/test_transcode_template.py
 python scripts/nginx_local_check.py         # 需要本机 nginx（带 secure_link）
 python scripts/e2e.py        # 需要 Docker 服务和本机 FFmpeg
@@ -1980,12 +1984,12 @@ Java 控制面测试：在 `vod-api/` 下运行 `mvn test`（需要 Java 21 和 
 ```bash
 # vod-api：排版（palantir-java-format）和 SpotBugs；排版不对时 mvn spotless:apply 自动改
 (cd vod-api && mvn -B spotless:check && mvn -B compile spotbugs:check)
-# Python：Ruff 版本固定在 requirements-lint.txt；排版不对时 ruff format api worker scripts 自动改
+# Python：Ruff 版本固定在 requirements-lint.txt；排版不对时 ruff format api worker scripts rec-service 自动改
 python -m pip install -r requirements-lint.txt
-ruff format --check api worker scripts
-ruff check api worker scripts
+ruff format --check api worker scripts rec-service
+ruff check api worker scripts rec-service
 # 只报告：Ruff 自己的默认规则集（CI 写进步骤摘要，不失败）
-ruff check --isolated --config 'src = ["api", "worker", "scripts"]' --target-version py312 --line-length 120 --exit-zero --statistics api worker scripts
+ruff check --isolated --config 'src = ["api", "worker", "scripts", "rec-service"]' --target-version py312 --line-length 120 --exit-zero --statistics api worker scripts rec-service
 # 控制台：ESLint，有警告也算失败；vue-tsc 仍在 npm run build 里
 (cd console && npm ci && npm run lint)
 ```
@@ -2000,3 +2004,22 @@ ruff check --isolated --config 'src = ["api", "worker", "scripts"]' --target-ver
 - 旧 Demo 的读接口（`/hls/`、`/keys/{id}`、`/api/playback/`）只为路线 C 之前发出的地址保留；已有旧剧集用 `api/migrate_core.py` 迁到视频云。
 - Worker 输出 HLS/TS，尚未实现 fMP4/CMAF、H.265、Widevine/FairPlay DRM 或多 CDN 调度。
 - Demo 播放计数采用定时回刷，未承诺精确一次。
+
+## 推荐域服务（`rec-service/`）
+
+在 `api/` 和 `worker/` 之外的第三个服务，端口 8088，决策见 `docs/decisions.md`「2026-12-06 新增推荐域服务，不拆 Core」。
+
+- **不是拆 Core**：`vod-api` 仍是模块化单体，只管资产 / 转码 / 播放 token。rec 是并列的推荐域，播放链路（play token / HLS / key / nginx 回源）完全不经过它；rec 挂了也不影响开播。
+- **推荐单位是剧**。同剧下一集仍由 Demo 自己做（`ep_no + 1`）；rec 只负责首页、相关推荐、以及「看完一部剧之后换一部」。
+- **数据隔离**：自己的 MySQL 库 `rec`（只建 `rec_*` 表）、Redis 只用 `rec:` 前缀、RabbitMQ 只用自己的 `rec.events` 交换机。复用同一个 mysql / redis / rabbitmq 容器。
+- **在线链路**：多路召回（hot / new / i2i / tag / continue / explore，并行，单通道失败只跳过）→ 合并去重 → 可配置的多目标线性加权 → 重排（去重、已看完降权下沉、相邻同标签 ≤ 2、24h 曝光疲劳、尾部探索）→ 游标分页。
+- **离线任务**：热度、简化 Swing 的剧-剧共现、用户画像，进程内定时跑或 `python -m app.jobs --once`。
+- **降级**：某个召回通道失败就跳过；排序失败用召回 / 热度分兜底；Redis 不可用就读 MySQL 快照。rec 整体不可用时 Demo 退回 `/api/rank/hot`（`rank:hot:{yyyymmdd}` 继续双写），再退 `/api/dramas`。
+- **契约**：`docs/contracts/rec-service.openapi.yaml`、`rec-catalog-upsert.v1.schema.json`、`rec-behavior.v1.schema.json`；HTTP 与 MQ 两条入口共用同一份 JSON。
+- **Demo 侧还没接**：目录事件（建剧 / 建集 / 转码 READY）与行为事件的「发」的一侧由 `api/` 的 owner 接，`vod-api` 不加钩子；`rec-service/README.md` 列了具体位置，`rec-service/examples/demo_client.py` 是最小客户端。
+
+```bash
+docker compose up -d --build rec-service
+curl -s localhost:8088/healthz
+# 已有数据卷不会重跑 initdb，rec 库要手工建一次（详见 rec-service/README.md）
+```
