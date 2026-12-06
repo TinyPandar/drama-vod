@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://drama-vod/contracts/rec-catalog-upsert.v1.schema.json",
+  "title": "rec.catalog.upsert v1",
+  "description": "Demo 推给 rec-service 的剧目投影。MQ 消息体与 HTTP POST /v1/catalog/upsert 用同一份 JSON。tags / is_paid / free_episode_count 都是可选投影字段：Demo 这一轮的 drama 表没有 tags 列，付费信息在 episode 上，由 Demo 汇总后推送。",
+  "type": "object",
+  "required": ["drama_id"],
+  "additionalProperties": true,
+  "properties": {
+    "drama_id": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string", "maxLength": 200 },
+    "cover_key": { "type": ["string", "null"], "maxLength": 512 },
+    "status": { "type": "string", "enum": ["ONLINE", "OFFLINE", "DRAFT"], "default": "ONLINE" },
+    "total_episodes": { "type": "integer", "minimum": 0 },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "is_paid": { "type": "boolean" },
+    "free_episode_count": { "type": "integer", "minimum": 0 },
+    "published_at": { "type": ["string", "null"] },
+    "updated_at": { "type": ["string", "null"] }
+  },
+  "examples": [
+    {
+      "drama_id": 12,
+      "title": "短剧 第1部",
+      "cover_key": "covers/12.jpg",
+      "status": "ONLINE",
+      "total_episodes": 24,
+      "tags": [],
+      "is_paid": true,
+      "free_episode_count": 3,
+      "published_at": "2026-11-20T10:00:00",
+      "updated_at": "2026-12-01T08:30:00"
+    },
+    {
+      "comment": "最小消息：只有 drama_id 也合法（缺失字段按默认值处理）",
+      "drama_id": 13
+    }
+  ]
+}

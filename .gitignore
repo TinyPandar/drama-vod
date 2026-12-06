@@ -5,3 +5,5 @@ data/
 *.tgz
 console/node_modules/
 vod-api/target/
+.pytest_cache/
+.ruff_cache/

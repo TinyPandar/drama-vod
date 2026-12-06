@@ -38,6 +38,8 @@ services:
     volumes:
       - mysql-data:/var/lib/mysql
       - ./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      # 推荐域服务自己的库：只建库 + 授权，表由 rec-service 启动时迁移（sql/001_schema.sql）
+      - ./rec-service/sql/initdb/010_create_database.sql:/docker-entrypoint-initdb.d/010_create_rec_database.sql:ro
     ports: ["3306:3306"]
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
@@ -202,6 +204,45 @@ services:
     profiles: ["obs"]
     volumes: [./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
     ports: ["9090:9090"]
+
+  rec-service:                # 推荐域服务（Python/FastAPI）。独立进程、独立 rec 库，不在播放链路上。
+    build: {context: ./rec-service}
+    environment:
+      # 复用同一个 MySQL / Redis / RabbitMQ，但只写自己的 rec 库、只用 rec: 前缀的 key 和 rec.events 交换机
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: vod
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      REC_MYSQL_DB: ${REC_MYSQL_DB:-rec}
+      REDIS_URL: redis://redis:6379/0
+      REC_REDIS_PREFIX: ${REC_REDIS_PREFIX:-rec:}
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672/%2F
+      REC_MQ_EXCHANGE: ${REC_MQ_EXCHANGE:-rec.events}
+      REC_MQ_ENABLED: ${REC_MQ_ENABLED:-1}
+      # 服务间 token：Demo（api）用它调 rec。dev 下为空时退回 dev-rec-key 并打警告，非 dev 必须设置。
+      REC_SERVICE_KEY: ${REC_SERVICE_KEY:-}
+      VOD_ENV: ${VOD_ENV:-dev}
+      REC_MIN_KEY_LENGTH: ${REC_MIN_KEY_LENGTH:-16}
+      # 召回 / 排序的可调项；留空用 app/config.py 的开发默认值（不是基准或承诺）
+      REC_WEIGHTS: ${REC_WEIGHTS:-}
+      REC_TAG_CHANNEL: ${REC_TAG_CHANNEL:-auto}
+      REC_JOBS_ENABLED: ${REC_JOBS_ENABLED:-1}
+      REC_JOBS_INTERVAL_SECONDS: ${REC_JOBS_INTERVAL_SECONDS:-300}
+      REC_HEAT_HALF_LIFE_DAYS: ${REC_HEAT_HALF_LIFE_DAYS:-3}
+      REC_I2I_WINDOW_DAYS: ${REC_I2I_WINDOW_DAYS:-30}
+      REC_MAX_LIMIT: ${REC_MAX_LIMIT:-50}
+      REC_EXPLORE_RATIO: ${REC_EXPLORE_RATIO:-0.1}
+    ports: ["${REC_PORT:-8088}:8088"]
+    depends_on:
+      mysql: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8088/healthz')"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
 
 volumes:
   minio-data:

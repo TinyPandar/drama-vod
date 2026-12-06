@@ -131,6 +131,7 @@ jobs:
           cache-dependency-path: |
             api/requirements.txt
             worker/requirements.txt
+            rec-service/requirements-dev.txt
             requirements-lint.txt
       - name: 安装依赖
         # pymysql 已在两个 requirements 里；httpx 是 FastAPI TestClient 需要的，
@@ -141,6 +142,7 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends ffmpeg
           ffmpeg -version | head -1
           python -m pip install -r api/requirements.txt -r worker/requirements.txt httpx==0.28.1
+          python -m pip install -r rec-service/requirements-dev.txt
           python -m pip install -r requirements-lint.txt
       - name: contract_check + scripts/test_*.py
         env:
@@ -169,17 +171,21 @@ jobs:
           done
           echo "ran $ran scripts"
           exit $status
-      - name: ruff format --check（排版；改正用 ruff format api worker scripts）
+      - name: rec-service pytest（不连 MySQL / Redis / RabbitMQ）
+        # 推荐域服务自己的用例：内存 store + 内存 cache，跑在 CI 里不需要服务容器。
+        # HTTP 契约快照 scripts/test_rec_contract.py 已经在上面 scripts/test_*.py 循环里跑过。
+        run: python -m pytest -c rec-service/pytest.ini rec-service
+      - name: ruff format --check（排版；改正用 ruff format api worker scripts rec-service）
         if: ${{ !cancelled() }}  # 静态检查互不影响：前面一项失败，后面的照常跑，一次看全
-        run: ruff format --check api worker scripts
+        run: ruff format --check api worker scripts rec-service
       - name: ruff check（E4/E7/E9/F/B/I；baseline 见 ruff.toml）
         if: ${{ !cancelled() }}  # 静态检查互不影响：前面一项失败，后面的照常跑，一次看全
-        run: ruff check api worker scripts
+        run: ruff check api worker scripts rec-service
       - name: Ruff 0.17 默认规则集统计（只报告，不失败）
         if: ${{ !cancelled() }}
         # --isolated 不读 ruff.toml，用 Ruff 自己的默认规则集；src 等与 ruff.toml 保持一致，免得 import 分组口径不同
         run: |
-          ruff check --isolated --config 'src = ["api", "worker", "scripts"]' --target-version py312 --line-length 120 --exit-zero --statistics api worker scripts | tee ruff-default-stats.txt
+          ruff check --isolated --config 'src = ["api", "worker", "scripts", "rec-service"]' --target-version py312 --line-length 120 --exit-zero --statistics api worker scripts rec-service | tee ruff-default-stats.txt
           { echo "Ruff 0.17 默认规则集（只报告，不失败）："; echo '```'; cat ruff-default-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   console:

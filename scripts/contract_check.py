@@ -34,16 +34,28 @@ def matches(value, schema):
         for t in types:
             if t == "integer" and type(value) is int:
                 ok = True
+            elif t == "number" and isinstance(value, (int, float)) and not isinstance(value, bool):
+                ok = True
+            elif t == "boolean" and isinstance(value, bool):
+                ok = True
             elif t == "string" and isinstance(value, str):
                 ok = True
             elif t == "null" and value is None:
                 ok = True
             elif t == "object" and isinstance(value, dict):
                 ok = True
+            elif t == "array" and isinstance(value, list):
+                ok = True
         if not ok:
             return False
     if schema.get("type") == "integer" and "minimum" in schema and value < schema["minimum"]:
         return False
+    if schema.get("type") == "array":
+        if not isinstance(value, list):
+            return False
+        items = schema.get("items")
+        if items and not all(matches(entry, items) for entry in value):
+            return False
     if schema.get("type") == "object":
         if not isinstance(value, dict):
             return False
@@ -54,6 +66,8 @@ def matches(value, schema):
         for key, sub in props.items():
             if key in value and not matches(value[key], sub):
                 return False
+    if "enum" in schema and value not in schema["enum"]:
+        return False
     return True
 
 
@@ -99,6 +113,51 @@ for path in (
     "/keys/{asset_id}",
 ):
     check(f"openapi freezes {path}", path in openapi)
+
+# 推荐域服务（rec-service）的契约：Demo 发出去的两份消息与 rec 的 OpenAPI 都在这份检查里，
+# 免得 docs/contracts 下的 schema 和代码悄悄分叉。
+REC_OPENAPI = ROOT / "docs" / "contracts" / "rec-service.openapi.yaml"
+REC_CATALOG = ROOT / "docs" / "contracts" / "rec-catalog-upsert.v1.schema.json"
+REC_BEHAVIOR = ROOT / "docs" / "contracts" / "rec-behavior.v1.schema.json"
+
+rec_openapi = REC_OPENAPI.read_text(encoding="utf-8")
+for path in ("/v1/recommend", "/v1/events", "/v1/catalog/upsert", "/healthz"):
+    check(f"rec openapi declares {path}", path in rec_openapi)
+check("rec openapi uses the service key header", "X-Rec-Service-Key" in rec_openapi)
+check(
+    "rec openapi declares no bearer viewer session scheme",
+    "securitySchemes" not in rec_openapi and "bearerFormat" not in rec_openapi,
+)
+
+catalog_schema = json.loads(REC_CATALOG.read_text(encoding="utf-8"))
+for name in ("drama_id", "status", "total_episodes", "tags", "is_paid", "free_episode_count"):
+    check(f"rec catalog schema documents {name}", name in catalog_schema["properties"])
+check(
+    "rec catalog requires only drama_id (tags / paid fields stay optional)",
+    catalog_schema["required"] == ["drama_id"],
+)
+for i, example in enumerate(catalog_schema["examples"]):
+    check(f"rec catalog example {i} matches schema", matches(example, catalog_schema))
+
+behavior_schema = json.loads(REC_BEHAVIOR.read_text(encoding="utf-8"))
+event_types = behavior_schema["properties"]["events"]["items"]["properties"]["event_type"]["enum"]
+expected = {
+    "impression",
+    "cover_click",
+    "play_start",
+    "progress",
+    "complete",
+    "next_ep",
+    "unlock",
+    "rec_click",
+}
+check("rec behavior schema lists the frozen event types", set(event_types) == expected)
+for i, example in enumerate(behavior_schema["examples"]):
+    check(f"rec behavior example {i} matches schema", matches(example, behavior_schema))
+check(
+    "rec behavior schema requires event_id (idempotency key)",
+    behavior_schema["properties"]["events"]["items"]["required"] == ["event_id", "event_type"],
+)
 
 print(f"\n{len(errors)} failed" if errors else "\ncontract check ok")
 sys.exit(1 if errors else 0)

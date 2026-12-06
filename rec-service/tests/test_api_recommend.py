@@ -1,0 +1,207 @@
+"""HTTP 契约测试：鉴权、home / related / next、分页、空结果与降级。"""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from app.api import create_app
+from app.config import Settings
+
+KEY = {"X-Rec-Service-Key": "test-service-key-0123456789"}
+
+
+def client(store, cache, settings: Settings, mq: bool = False) -> TestClient:
+    app = create_app(settings=settings, store=store, cache=cache)
+    return TestClient(app)
+
+
+def test_missing_key_is_401(store, cache, settings):
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "home"})
+        assert resp.status_code == 401
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "home"}, headers={"X-Rec-Service-Key": "wrong-key-0000000000"})
+        assert resp.status_code == 401
+
+
+def test_healthz(store, cache, settings):
+    with client(store, cache, settings) as c:
+        resp = c.get("/healthz")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+
+def test_home_works_with_hot_and_new_only(store, cache, settings):
+    store.upsert_catalog(_doc(11))
+    store.upsert_catalog(_doc(12))
+    store.upsert_catalog(_doc(13, status="OFFLINE"))
+    cache.set_heat({11: 5.0, 12: 1.0})
+    cache.set_heat({11: 5.0, 12: 1.0})
+    store.save_heat({11: 5.0, 12: 1.0})
+
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "home"}, headers=KEY)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["degraded"] is False
+    ids = [item["drama_id"] for item in body["items"]]
+    assert set(ids) == {11, 12}
+    # 热度更高的排前面
+    assert ids[0] == 11
+    assert all(item["recall_sources"] for item in body["items"])
+    # OFFLINE 不上推荐
+    assert 13 not in ids
+    # tag 通道这一轮没有标签：不该出现在 reason 里
+    assert all(item["reason"] != "tag" for item in body["items"])
+
+
+def test_empty_catalog_is_200_empty(store, cache, settings):
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "home"}, headers=KEY)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["items"] == []
+    assert body["degraded"] is True
+    assert body["fallback"] == "hot"
+
+
+def test_related_requires_seed(store, cache, settings):
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "related"}, headers=KEY)
+    assert resp.status_code == 400
+
+
+def test_related_returns_i2i_and_filters_seed(store, cache, settings):
+    store.upsert_catalog(_doc(21))
+    store.upsert_catalog(_doc(22))
+    cache.set_i2i({21: [(22, 0.9, 4)]})
+    store.save_i2i({21: [(22, 0.9, 4)]})
+
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "related", "seed_drama_id": 21}, headers=KEY)
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    ids = [item["drama_id"] for item in items]
+    assert 21 not in ids
+    assert 22 in ids
+    first = items[0]
+    assert first["drama_id"] == 22
+    assert "i2i" in first["recall_sources"]
+    assert first["reason"] == "i2i"
+
+
+def test_next_requires_seed_and_returns_one(store, cache, settings):
+    store.upsert_catalog(_doc(31))
+    store.upsert_catalog(_doc(32))
+    store.upsert_catalog(_doc(33))
+    cache.set_i2i({31: [(32, 0.7, 2)]})
+    store.save_i2i({31: [(32, 0.7, 2)]})
+
+    with client(store, cache, settings) as c:
+        bad = c.post("/v1/recommend", json={"scene": "next"}, headers=KEY)
+        assert bad.status_code == 400
+        resp = c.post("/v1/recommend", json={"scene": "next", "seed_drama_id": 31, "limit": 5}, headers=KEY)
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["drama_id"] == 32
+    assert items[0]["start_episode_no"] == 1
+
+
+def test_next_skips_completed_dramas(store, cache, settings):
+    for drama_id in (41, 42, 43):
+        store.upsert_catalog(_doc(drama_id))
+    cache.set_i2i({41: [(42, 0.9, 4), (43, 0.5, 2)]})
+    store.save_i2i({41: [(42, 0.9, 4), (43, 0.5, 2)]})
+    store.add_events(
+        [
+            _event("e1", "complete", user_id=7, drama_id=42, ep_no=30),
+            _event("e2", "play_start", user_id=7, drama_id=41, ep_no=1),
+        ]
+    )
+
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "next", "seed_drama_id": 41, "user_id": 7}, headers=KEY)
+    items = resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["drama_id"] == 43
+
+
+def test_limit_and_cursor_pagination(store, cache, settings):
+    for drama_id in range(101, 111):
+        store.upsert_catalog(_doc(drama_id))
+        cache.set_heat({drama_id: float(drama_id)})
+        store.save_heat({drama_id: float(drama_id)})
+
+    with client(store, cache, settings) as c:
+        first = c.post("/v1/recommend", json={"scene": "home", "limit": 4}, headers=KEY).json()
+        assert len(first["items"]) == 4
+        assert first["cursor"]
+        second = c.post(
+            "/v1/recommend", json={"scene": "home", "limit": 4, "cursor": first["cursor"]}, headers=KEY
+        ).json()
+    first_ids = {item["drama_id"] for item in first["items"]}
+    second_ids = {item["drama_id"] for item in second["items"]}
+    assert not first_ids & second_ids
+
+
+def test_bad_cursor_is_400(store, cache, settings):
+    store.upsert_catalog(_doc(51))
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "home", "cursor": "!!!not-base64!!!"}, headers=KEY)
+    assert resp.status_code == 400
+
+
+def test_exclude_drama_ids(store, cache, settings):
+    for drama_id in (61, 62):
+        store.upsert_catalog(_doc(drama_id))
+        cache.set_heat({drama_id: 1.0})
+        store.save_heat({drama_id: 1.0})
+    with client(store, cache, settings) as c:
+        body = c.post("/v1/recommend", json={"scene": "home", "exclude_drama_ids": [61]}, headers=KEY).json()
+    assert [item["drama_id"] for item in body["items"]] == [62]
+
+
+def test_unknown_scene_is_422(store, cache, settings):
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "episode_next"}, headers=KEY)
+    assert resp.status_code == 422
+
+
+def test_redis_down_falls_back_to_mysql(store, cache, settings):
+    store.upsert_catalog(_doc(71))
+    store.upsert_catalog(_doc(72))
+    store.save_heat({71: 9.0, 72: 1.0})
+    cache.down = True
+
+    with client(store, cache, settings) as c:
+        body = c.post("/v1/recommend", json={"scene": "home"}, headers=KEY).json()
+    ids = [item["drama_id"] for item in body["items"]]
+    assert ids == [71, 72]
+    assert body["degraded"] is False
+
+
+def _doc(drama_id: int, status: str = "ONLINE"):
+    from datetime import datetime
+
+    from app.store import DramaDoc
+
+    return DramaDoc(
+        drama_id=drama_id,
+        title=f"剧{drama_id}",
+        status=status,
+        total_episodes=10,
+        published_at=datetime(2026, 11, 1),
+    )
+
+
+def _event(event_id, event_type, user_id=None, drama_id=None, ep_no=None):
+    props = {} if ep_no is None else {"episode_no": ep_no}
+    return {
+        "event_id": event_id,
+        "event_type": event_type,
+        "user_id": user_id,
+        "drama_id": drama_id,
+        "episode_id": None,
+        "props": props,
+    }
