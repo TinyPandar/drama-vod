@@ -40,7 +40,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg
-          python -m pip install pymysql boto3 websocket-client playwright
+          python -m pip install pymysql boto3 playwright
           python -m playwright install --with-deps chromium
       - name: 生成一次性 .env
         run: |

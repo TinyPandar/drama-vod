@@ -247,3 +247,23 @@
 - `cd rec-service && python3 -m pytest`（104 个用例，不连 MySQL / Redis / RabbitMQ）：home / related / next、事件幂等、目录 upsert、空结果与降级、线性加权可配置、平滑、完成率排序、同标签相邻上限、曝光疲劳、已看完下沉、Redis 不可用退 MySQL、schema 只碰 `rec_*` 表、依赖清单含 MySQL 8 认证所需的 `cryptography`；以及翻页不重不漏、畸形 cursor 回 400、连接池出错不漏名额、带时区时间按 UTC 存、MQ 遇库暂时不可用重投而不进死信、热度按每条事件年龄衰减、离线结果整表替换。
 - `python scripts/test_rec_contract.py`（仓库根目录）：HTTP 契约快照，字段集合与错误码和 `docs/contracts/rec-service.openapi.yaml` 对齐。
 - `docker compose up -d --build rec-service`：`curl localhost:8088/healthz`，再带 `X-Rec-Service-Key` 调一次 `/v1/recommend`。播放路径不受影响（`/api/episodes/{id}/play` 与之前一致）。
+
+## 2026-12-08 修 `browser_check.py`（`cursor/rec-service-f0ab`）
+
+**决定**
+
+- 不再沿用前两轮「不修 `browser_check.py`」的排除项。它是 Compose live 里最常见的红灯，而且和提交内容无关：同一个提交时过时挂（`main` 的 `0f66e72`、`b353250` 都是），最近 30 次运行里它挂了 7 次。
+- 改成和 `player_live.py` 一样由 Playwright 启动 Chromium（`CHROME_BIN` 仍可指定本机浏览器），不再手动走 CDP。
+- 由「固定睡 12 秒、打印状态、不做判断」改为真正判定：播放进度超过 1 秒才算通过；播放页弹出拦截层（要登录 / 要解锁 / 还在转码 / 播放中断）或超时（默认 60 秒，`BROWSER_CHECK_TIMEOUT` 可调）算失败，打印原因、`vodState` 和页面日志末尾，在 GitHub Actions 里同时写成注解。
+- 没有脚本再用 `websocket-client`，从 Compose live 的依赖里去掉。
+
+**原因**
+
+- 旧脚本只等 10 秒连 Chrome 调试端口，Chrome 起得慢就因为 `tabs` 未定义退出 1；固定的 9333 端口和 `/tmp/cdp` 配置目录在 Windows 上也用不了（README 的验收记录里写过这个坑）。
+- 它从不判断是否真的在播：播不了照样退出 0，红的时候反而多半是假红。
+- Actions 日志要登录才能看，红了看不到原因；注解是公开的。
+
+**怎么验证**
+
+- 本地用一个只提供 `nginx/html/index.html` 和播放接口的桩（ffmpeg `testsrc2` 生成的 H.264 HLS）配 Edge 跑：能播的集连续 5 次通过，每次 4–5 秒，首帧 0.6–1 秒；402 时 3 秒内失败并写明「本集需要解锁」；分片一直不回时按超时失败，日志停在「master 解析完成」；浏览器路径不存在、页面打不开时都给出可读原因。
+- CI：Compose live 的「验收脚本」一步里的 `browser_check.py`。
