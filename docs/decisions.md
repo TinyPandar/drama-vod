@@ -244,6 +244,6 @@
 
 **怎么验证**
 
-- `cd rec-service && python3 -m pytest`（65 个用例，不连 MySQL / Redis / RabbitMQ）：home / related / next、事件幂等、目录 upsert、空结果与降级、线性加权可配置、平滑、完成率排序、同标签相邻上限、曝光疲劳、已看完下沉、Redis 不可用退 MySQL、schema 只碰 `rec_*` 表、依赖清单含 MySQL 8 认证所需的 `cryptography`。
+- `cd rec-service && python3 -m pytest`（104 个用例，不连 MySQL / Redis / RabbitMQ）：home / related / next、事件幂等、目录 upsert、空结果与降级、线性加权可配置、平滑、完成率排序、同标签相邻上限、曝光疲劳、已看完下沉、Redis 不可用退 MySQL、schema 只碰 `rec_*` 表、依赖清单含 MySQL 8 认证所需的 `cryptography`；以及翻页不重不漏、畸形 cursor 回 400、连接池出错不漏名额、带时区时间按 UTC 存、MQ 遇库暂时不可用重投而不进死信、热度按每条事件年龄衰减、离线结果整表替换。
 - `python scripts/test_rec_contract.py`（仓库根目录）：HTTP 契约快照，字段集合与错误码和 `docs/contracts/rec-service.openapi.yaml` 对齐。
 - `docker compose up -d --build rec-service`：`curl localhost:8088/healthz`，再带 `X-Rec-Service-Key` 调一次 `/v1/recommend`。播放路径不受影响（`/api/episodes/{id}/play` 与之前一致）。
