@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import queue
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pymysql
@@ -15,16 +15,26 @@ from .store import DramaAggregate, DramaDoc, UserState
 
 SQL_DIR = Path(__file__).resolve().parents[1] / "sql"
 
+# 连接本身坏掉（断线、超时、服务端重启）的错误：换一条连接重试有意义。
+CONNECTION_ERRORS = (pymysql.err.OperationalError, pymysql.err.InterfaceError)
+
 
 def _dt(value) -> datetime | None:
+    """统一成「UTC 的 naive datetime」：库里所有时间列都按 UTC 存、按 UTC 比较。
+
+    带时区的值先换算到 UTC 再去掉 tzinfo；直接丢 tzinfo 会让 ``+08:00`` 的时间整整偏 8 小时。
+    不带时区的值按 UTC 理解，原样返回。
+    """
     if value is None:
         return None
-    if isinstance(value, datetime):
-        return value
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=None)
-    except ValueError:
-        return None
+    if not isinstance(value, datetime):
+        try:
+            value = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
 
 
 class MySqlStore:
@@ -48,48 +58,64 @@ class MySqlStore:
         )
 
     def _acquire(self):
+        """返回 ``(conn, pooled)``。pooled=True 的连接占着池里的一个名额，用完必须归还或作废。"""
         try:
-            return self._pool.get_nowait()
+            return self._pool.get_nowait(), True
         except queue.Empty:
-            with self._lock:
-                if self._created < self.settings.mysql_pool_size:
-                    self._created += 1
-                    return self._connect()
+            pass
+        with self._lock:
+            reserve = self._created < self.settings.mysql_pool_size
+            if reserve:
+                self._created += 1
+        if not reserve:
             # 池满但都被占用：新建一个临时连接，用完关闭
-            return None
+            return self._connect(), False
+        try:
+            return self._connect(), True
+        except BaseException:
+            self._forget_slot()  # 建连失败不能白占一个名额
+            raise
 
-    def _release(self, conn) -> None:
-        if conn is None:
+    def _release(self, conn, pooled: bool) -> None:
+        if not pooled:
+            _close_quietly(conn)
             return
         try:
             self._pool.put_nowait(conn)
-        except queue.Full:
-            conn.close()
+        except queue.Full:  # 理论上不会发生；兜底时也要把名额还回去
+            _close_quietly(conn)
+            self._forget_slot()
+
+    def _discard(self, conn, pooled: bool) -> None:
+        """连接不再可信（出错了）：关掉，并把它占的名额还给池。"""
+        _close_quietly(conn)
+        if pooled:
+            self._forget_slot()
+
+    def _forget_slot(self) -> None:
+        with self._lock:
+            self._created = max(0, self._created - 1)
 
     def _run(self, fn, retry: bool = True):
-        conn = self._acquire()
-        temporary = conn is None
-        if conn is None:
-            conn = self._connect()
-        try:
-            with conn.cursor() as cur:
-                result = fn(cur)
-        except (pymysql.err.OperationalError, pymysql.err.InterfaceError):
-            conn.close()
-            if retry:
-                conn = self._connect()
-                try:
-                    with conn.cursor() as cur:
-                        result = fn(cur)
-                finally:
-                    self._release(conn)
-                return result
-            raise
-        if temporary:
-            conn.close()
-        else:
-            self._release(conn)
-        return result
+        attempts = 2 if retry else 1
+        for attempt in range(attempts):
+            conn, pooled = self._acquire()
+            try:
+                with conn.cursor() as cur:
+                    result = fn(cur)
+            except CONNECTION_ERRORS:
+                self._discard(conn, pooled)
+                if attempt + 1 >= attempts:
+                    raise
+                continue
+            except BaseException:
+                # 业务错误（IntegrityError / DataError / 代码异常……）：连接可能停在半截结果上，
+                # 作废它但一定要把名额还回去，否则池子会被慢慢漏光。
+                self._discard(conn, pooled)
+                raise
+            self._release(conn, pooled)
+            return result
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def _ensure_database(self) -> None:
         """已有数据卷不会重跑 initdb：这里补一次建库。
@@ -266,6 +292,46 @@ class MySqlStore:
             )
         return out
 
+    def decayed_aggregates(self, since: datetime, half_life_days: float, now: datetime) -> dict[int, DramaAggregate]:
+        """和 ``aggregates`` 同样的计数，但每条事件按自己的年龄衰减后再求和（结果是浮点数）。
+
+        给离线热度用：同样 100 次开播，6 天前的要比今天的轻得多。
+        """
+        half_life_seconds = max(0.1, float(half_life_days)) * 86400.0
+        rows = self._run(
+            lambda cur: _fetch_all(
+                cur,
+                """
+                SELECT drama_id,
+                       SUM(CASE WHEN event_type='impression' THEN w ELSE 0 END) AS impressions,
+                       SUM(CASE WHEN event_type IN ('cover_click','rec_click') THEN w ELSE 0 END) AS clicks,
+                       SUM(CASE WHEN event_type='play_start' THEN w ELSE 0 END) AS play_starts,
+                       SUM(CASE WHEN event_type='complete' THEN w ELSE 0 END) AS completes,
+                       SUM(CASE WHEN event_type='next_ep' THEN w ELSE 0 END) AS next_eps,
+                       SUM(CASE WHEN event_type='unlock' THEN w ELSE 0 END) AS unlocks
+                FROM (
+                    SELECT drama_id, event_type,
+                           POW(0.5, GREATEST(0, TIMESTAMPDIFF(SECOND, received_at, %s)) / %s) AS w
+                    FROM rec_behavior_event
+                    WHERE received_at >= %s AND drama_id IS NOT NULL
+                ) AS weighted
+                GROUP BY drama_id
+                """,
+                (now, half_life_seconds, since),
+            )
+        )
+        out = {}
+        for row in rows:
+            out[int(row["drama_id"])] = DramaAggregate(
+                impressions=float(row["impressions"] or 0),
+                clicks=float(row["clicks"] or 0),
+                play_starts=float(row["play_starts"] or 0),
+                completes=float(row["completes"] or 0),
+                next_eps=float(row["next_eps"] or 0),
+                unlocks=float(row["unlocks"] or 0),
+            )
+        return out
+
     def user_state(self, user_id: int, since: datetime) -> UserState:
         rows = self._run(
             lambda cur: _fetch_all(
@@ -280,9 +346,6 @@ class MySqlStore:
             )
         )
         return _build_user_state(user_id, rows)
-
-    def user_tags(self, user_id: int, since: datetime) -> dict[str, float]:
-        return self.user_state(user_id, since).tag_weights
 
     # ---- 离线结果 ----
     def i2i(self, drama_id: int, limit: int) -> list[tuple[int, float]]:
@@ -332,8 +395,10 @@ class MySqlStore:
         ]
 
     def save_heat(self, heat: dict[int, float]) -> None:
-        if not heat:
-            return
+        """整表替换成这一轮的结果，和 Redis 的 ``rec:heat`` 全量重建保持一致。
+
+        先 upsert 再删掉这轮没有的剧，而不是先清空：读者不会看到一张空表。
+        """
 
         def run(cur):
             for drama_id, value in heat.items():
@@ -341,6 +406,12 @@ class MySqlStore:
                     "INSERT INTO rec_heat (drama_id, heat) VALUES (%s,%s) ON DUPLICATE KEY UPDATE heat=VALUES(heat)",
                     (int(drama_id), float(value)),
                 )
+            if heat:
+                ids = [int(k) for k in heat]
+                placeholders = ",".join(["%s"] * len(ids))
+                cur.execute(f"DELETE FROM rec_heat WHERE drama_id NOT IN ({placeholders})", ids)
+            else:
+                cur.execute("DELETE FROM rec_heat")
 
         self._run(run)
 
@@ -349,8 +420,7 @@ class MySqlStore:
         return {int(r["drama_id"]): float(r["heat"]) for r in rows}
 
     def save_i2i(self, pairs: dict[int, list[tuple[int, float, int]]]) -> None:
-        if not pairs:
-            return
+        """整表替换。结果为空时也要清表：否则 Redis 已经清空、MySQL 兜底却一直返回过期的相关剧。"""
 
         def run(cur):
             cur.execute("DELETE FROM rec_i2i")
@@ -390,9 +460,17 @@ class MySqlStore:
     def close(self) -> None:
         while True:
             try:
-                self._pool.get_nowait().close()
+                conn = self._pool.get_nowait()
             except queue.Empty:
                 break
+            self._discard(conn, True)
+
+
+def _close_quietly(conn) -> None:
+    try:
+        conn.close()
+    except Exception:  # 已经断开的连接再 close 会抛错，不影响后续
+        pass
 
 
 def _as_int(value) -> int | None:

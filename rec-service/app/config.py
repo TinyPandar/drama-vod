@@ -51,6 +51,9 @@ def _parse_weights(raw: str) -> dict:
         raise ValueError("REC_WEIGHTS must be a JSON object")
     out = {}
     for scene, weights in data.items():
+        if scene not in DEFAULT_WEIGHTS:
+            # 场景名拼错（如 "relatd"）要直接报错：悄悄落到 home 上会改掉首页排序
+            raise ValueError(f"REC_WEIGHTS has unknown scene {scene!r}; expected one of {', '.join(DEFAULT_WEIGHTS)}")
         if not isinstance(weights, dict):
             raise ValueError(f"REC_WEIGHTS[{scene}] must be a JSON object")
         for name, value in weights.items():
@@ -101,13 +104,14 @@ class Settings:
     continue_boost: float = 1.25
     explore_ratio: float = 0.1
     max_adjacent_same_tag: int = 2
+    # 全站行为聚合（排序特征）在进程内缓存多少秒；0 = 每个请求都查库
+    stats_cache_seconds: float = 30.0
 
     @classmethod
     def from_env(cls) -> "Settings":
         weights = {k: dict(v) for k, v in DEFAULT_WEIGHTS.items()}
         for scene, override in _parse_weights(os.environ.get("REC_WEIGHTS", "")).items():
-            target = "home" if scene not in weights else scene
-            weights[target].update(override)
+            weights[scene].update(override)
         return cls(
             env=os.environ.get("VOD_ENV", "dev") or "dev",
             service_key=os.environ.get("REC_SERVICE_KEY", "") or "",
@@ -142,6 +146,7 @@ class Settings:
             continue_boost=_float("REC_CONTINUE_BOOST", 1.25),
             explore_ratio=_float("REC_EXPLORE_RATIO", 0.1),
             max_adjacent_same_tag=_int("REC_MAX_ADJACENT_SAME_TAG", 2),
+            stats_cache_seconds=_float("REC_STATS_CACHE_SECONDS", 30.0),
         )
 
     def weights_for(self, scene: str) -> dict:

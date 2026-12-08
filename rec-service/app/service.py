@@ -23,6 +23,9 @@ from .store import DramaAggregate, resolve_completed
 
 SCENES = ("home", "related", "next")
 
+# cursor 里最多记多少部已给过的剧：到上限就不再给下一页，避免 cursor 无限变长
+MAX_CURSOR_SERVED = 500
+
 
 @dataclass
 class RankedItem:
@@ -52,8 +55,9 @@ class RecommendService:
         self.settings = settings
         self.recaller = Recaller(store, cache, settings)
         self.features = FeatureBuilder(half_life_days=settings.freshness_half_life_days)
-        biases: dict[int, float] = {}
-        self.scorer = scorer or LinearScorer(settings.weights_for, lambda d: biases.get(d, 0.0))
+        self.scorer = scorer or LinearScorer(settings.weights_for)
+        # (monotonic 时间, 聚合结果)：全站行为聚合是整表 GROUP BY，不能每个请求都跑一遍
+        self._agg_cache: tuple[float, dict] | None = None
 
     # ---- 对外入口 ----
     def recommend(self, req: RecommendRequest) -> RecommendResponse:
@@ -67,21 +71,26 @@ class RecommendService:
         if req.scene in ("related", "next") and not req.seed_drama_id:
             raise ValueError("seed_drama_id is required for related/next scenes")
 
-        offset = _decode_cursor(req.cursor)
-        if offset is None:
+        served = _decode_cursor(req.cursor)
+        if served is None:
             raise ValueError("bad cursor")
+        # 翻页不按 offset 切：每次请求都会重新排序（曝光疲劳、探索随机），同一个 offset 前后两次
+        # 对应的不是同一批剧。cursor 里记下已经给过的剧，下一页从剩下的里取，保证不重不漏。
+        skip = set(served)
 
         try:
-            items = self._run(req, limit + offset, ctx)
+            items = self._run(req, limit + 1, ctx, skip)  # 多要 1 条，用来判断还有没有下一页
         except Exception as exc:  # 排序 / 召回整体失败：退到热度兜底
             log("recommend_failed", scene=req.scene, err=str(exc)[:300])
             ctx.degraded = True
             ctx.reasons.append("exception")
-            items = self._fallback_items(req, limit + offset, ctx)
+            items = self._fallback_items(req, limit + 1, ctx, skip)
 
-        window = items[offset:]
+        window = [item for item in items if item.drama_id not in skip]
         page = window[:limit]
-        cursor = _encode_cursor(offset + limit) if len(window) > limit else None
+        served_next = served + [item.drama_id for item in page]
+        has_more = len(window) > limit and len(served_next) <= MAX_CURSOR_SERVED
+        cursor = _encode_cursor(served_next) if has_more else None
         response = RecommendResponse(
             items=[_to_item(item, ctx) for item in page],
             cursor=cursor,
@@ -102,15 +111,14 @@ class RecommendService:
         return response
 
     # ---- 主流程 ----
-    def _run(self, req: RecommendRequest, want: int, ctx: RecommendContext) -> list[RankedItem]:
+    def _run(self, req: RecommendRequest, want: int, ctx: RecommendContext, skip: set[int]) -> list[RankedItem]:
         seed = req.seed_drama_id
-        exclude = set(req.exclude_drama_ids or [])
+        exclude = set(req.exclude_drama_ids or []) | skip
         if seed:
             exclude.add(seed)
 
         store = self.store
-        since = _days_ago(self.settings.heat_window_days)
-        aggregates = store.aggregates(since)
+        aggregates = self._aggregates()
         user_state = store.user_state(req.user_id, _days_ago(365)) if req.user_id is not None else None
         docs = {doc.drama_id: doc for doc in store.online_docs()}
         if user_state is not None:
@@ -119,14 +127,14 @@ class RecommendService:
             # related / next 都不该再推已经看完的剧：看完才轮到「换一部」
             exclude |= user_state.completed
 
-        recalled = self.recaller.recall(req.scene, user_state, seed, exclude)
+        recalled = self.recaller.recall(req.scene, user_state, seed, exclude, docs=docs)
         if recalled.failed:
             ctx.degraded = True
             ctx.reasons.append("recall:" + ",".join(sorted(recalled.failed)))
         if not recalled.candidates:
             ctx.degraded = True
             ctx.reasons.append("empty_recall")
-            return self._fallback_items(req, want, ctx)
+            return self._fallback_items(req, want, ctx, skip)
 
         candidates = [
             (drama_id, cand)
@@ -136,7 +144,7 @@ class RecommendService:
         if not candidates:
             ctx.degraded = True
             ctx.reasons.append("all_filtered")
-            return self._fallback_items(req, want, ctx)
+            return self._fallback_items(req, want, ctx, skip)
 
         heat_map = dict(self.recaller.heat_rows(max(len(docs), 1) * 4))
         glob = self.features.global_stats(aggregates, heat_map)
@@ -240,10 +248,27 @@ class RecommendService:
         other = [i for i in items if "explore" not in i.sources]
         return other + explore[:quota]
 
-    def _fallback_items(self, req: RecommendRequest, want: int, ctx: RecommendContext) -> list[RankedItem]:
+    def _aggregates(self) -> dict:
+        """全站行为聚合，进程内缓存 ``stats_cache_seconds`` 秒（0 = 不缓存）。
+
+        这是对行为表的整窗口 GROUP BY，按 QPS 线性放大会拖垮库；统计特征晚几十秒更新没有影响。
+        """
+        ttl = float(self.settings.stats_cache_seconds)
+        now = time.monotonic()
+        cached = self._agg_cache
+        if ttl > 0 and cached is not None and now - cached[0] < ttl:
+            return cached[1]
+        aggregates = self.store.aggregates(_days_ago(self.settings.heat_window_days))
+        if ttl > 0:
+            self._agg_cache = (now, aggregates)
+        return aggregates
+
+    def _fallback_items(
+        self, req: RecommendRequest, want: int, ctx: RecommendContext, skip: set[int] | None = None
+    ) -> list[RankedItem]:
         """rec 内部拿不到候选时的保守结果：只用热度 + 最新，来源标 fallback。"""
         ctx.fallback = "hot"
-        exclude = set(req.exclude_drama_ids or [])
+        exclude = set(req.exclude_drama_ids or []) | (skip or set())
         if req.seed_drama_id:
             exclude.add(req.seed_drama_id)
         docs = {doc.drama_id: doc for doc in self.store.online_docs()}
@@ -299,17 +324,27 @@ def _days_ago(days: int):
     return datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
 
 
-def _encode_cursor(offset: int) -> str:
-    return base64.urlsafe_b64encode(json.dumps({"o": offset}).encode()).decode().rstrip("=")
+def _encode_cursor(served: list[int]) -> str:
+    """cursor = 已经返回过的 drama_id 列表（不透明字符串，客户端原样带回）。"""
+    payload = json.dumps({"s": served}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
 
 
-def _decode_cursor(cursor: str | None) -> int | None:
+def _decode_cursor(cursor: str | None) -> list[int] | None:
+    """返回已给过的 drama_id 列表；cursor 不合法时返回 None（接口回 400）。"""
     if not cursor:
-        return 0
+        return []
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         data = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
-        offset = int(data.get("o", 0))
-        return offset if offset >= 0 else None
-    except (ValueError, TypeError, binascii.Error, json.JSONDecodeError):
+    except (ValueError, TypeError, binascii.Error):  # JSONDecodeError / UnicodeDecodeError 都是 ValueError
         return None
+    # 解出来可能是任意 JSON（列表、数字、字符串……），逐层校验，别让 .get / int() 抛到 500
+    if not isinstance(data, dict):
+        return None
+    served = data.get("s")
+    if not isinstance(served, list) or len(served) > MAX_CURSOR_SERVED:
+        return None
+    if not all(isinstance(d, int) and not isinstance(d, bool) and d > 0 for d in served):
+        return None
+    return served

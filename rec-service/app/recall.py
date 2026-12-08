@@ -159,10 +159,17 @@ class Recaller:
 
     # ---- 合并 ----
     def recall(
-        self, scene: str, user_state: UserState | None, seed: int | None, exclude: set[int] | None = None
+        self,
+        scene: str,
+        user_state: UserState | None,
+        seed: int | None,
+        exclude: set[int] | None = None,
+        docs: dict[int, DramaDoc] | None = None,
     ) -> RecallOutcome:
+        """``docs`` 传入调用方已经加载好的在线目录，避免同一请求里把整张目录表读两遍。"""
         limit = self.settings.recall_size
-        docs = {doc.drama_id: doc for doc in self.store.online_docs()}
+        if docs is None:
+            docs = {doc.drama_id: doc for doc in self.store.online_docs()}
         tags_on = self.tag_channel_on(docs)
         outcome = RecallOutcome()
         if not tags_on:

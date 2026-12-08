@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 
+from .heat import HEAT_EVENT_WEIGHTS
 from .logging import log
 
 # rec:heat            ZSET  drama_id -> 热度分（离线任务写，在线只读）
@@ -112,13 +113,12 @@ class RecCache:
     def mark_impression(self, user_id, drama_id: int) -> None:
         self.mark_impressions(user_id, [drama_id])
 
-    # 在线热度增量：开播算 1，看完 / 解锁权重更高，曝光只记很轻的一点。
+    # 在线热度增量：权重和离线重算同一份（app/heat.py），曝光只记很轻的一点。
     # 离线任务会按时间衰减重算并覆盖 rec:heat，这里的增量只是两次任务之间的实时补充。
     def bump_events(self, rows: list[dict]) -> None:
-        weights = {"play_start": 1.0, "complete": 2.0, "unlock": 3.0, "next_ep": 1.0, "cover_click": 0.5}
         gains: dict[str, float] = {}
         for row in rows:
-            gain = weights.get(row.get("event_type"))
+            gain = HEAT_EVENT_WEIGHTS.get(row.get("event_type"))
             drama_id = row.get("drama_id")
             if not gain or not drama_id:
                 continue

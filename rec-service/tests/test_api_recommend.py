@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api import create_app
@@ -128,10 +129,11 @@ def test_next_skips_completed_dramas(store, cache, settings):
 
 
 def test_limit_and_cursor_pagination(store, cache, settings):
-    for drama_id in range(101, 111):
+    heat = {drama_id: float(drama_id) for drama_id in range(101, 111)}
+    for drama_id in heat:
         store.upsert_catalog(_doc(drama_id))
-        cache.set_heat({drama_id: float(drama_id)})
-        store.save_heat({drama_id: float(drama_id)})
+    cache.set_heat(heat)
+    store.save_heat(heat)
 
     with client(store, cache, settings) as c:
         first = c.post("/v1/recommend", json={"scene": "home", "limit": 4}, headers=KEY).json()
@@ -145,6 +147,80 @@ def test_limit_and_cursor_pagination(store, cache, settings):
     assert not first_ids & second_ids
 
 
+def _page_through(c, body: dict, max_pages: int = 20) -> list[list[int]]:
+    pages, cursor = [], None
+    for _ in range(max_pages):
+        req = dict(body, cursor=cursor) if cursor else dict(body)
+        resp = c.post("/v1/recommend", json=req, headers=KEY)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        pages.append([item["drama_id"] for item in data["items"]])
+        cursor = data["cursor"]
+        if not cursor:
+            return pages
+    raise AssertionError("pagination did not terminate")
+
+
+def test_pagination_with_impression_fatigue_has_no_duplicates_or_gaps(store, cache, settings):
+    """第 1 页的曝光会让这些剧在第 2 页请求时降权下沉；按 offset 切会重复返回它们、漏掉别的。"""
+    heat = {drama_id: float(drama_id) for drama_id in range(201, 211)}
+    for drama_id in heat:
+        store.upsert_catalog(_doc(drama_id))
+    cache.set_heat(heat)
+    store.save_heat(heat)
+
+    with client(store, cache, settings) as c:
+        pages = _page_through(c, {"scene": "home", "limit": 4, "user_id": 7})
+    served = [d for page in pages for d in page]
+    assert len(served) == len(set(served)), pages  # 不重
+    assert set(served) == set(heat), pages  # 不漏
+    assert pages[0] == [210, 209, 208, 207]  # 第一页仍按分数排
+
+
+def test_pagination_with_random_explore_has_no_duplicates(store, cache, settings):
+    """探索通道每次请求随机抽样：翻页不能因此重复。"""
+    from dataclasses import replace
+
+    settings = replace(settings, explore_ratio=0.5, recall_size=6)
+    heat = {}
+    for drama_id in range(301, 331):
+        store.upsert_catalog(_doc(drama_id))
+        if drama_id < 307:
+            heat[drama_id] = float(drama_id)
+    cache.set_heat(heat)
+    store.save_heat(heat)
+
+    with client(store, cache, settings) as c:
+        for _ in range(5):
+            pages = _page_through(c, {"scene": "home", "limit": 3})
+            served = [d for page in pages for d in page]
+            assert len(served) == len(set(served)), pages
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"[]",  # 解出来是列表
+        b"1",  # 数字
+        b'"s"',  # 字符串
+        b"null",
+        b'{"s": "1,2"}',  # s 不是列表
+        b'{"s": [1, "x"]}',  # 列表里有非整数
+        b'{"s": [true]}',
+        b'{"s": [-1]}',
+        b'{"o": 4}',  # 旧格式（offset）不再接受
+    ],
+)
+def test_malformed_cursor_is_400_not_500(store, cache, settings, payload):
+    import base64
+
+    store.upsert_catalog(_doc(51))
+    cursor = base64.urlsafe_b64encode(payload).decode().rstrip("=")
+    with client(store, cache, settings) as c:
+        resp = c.post("/v1/recommend", json={"scene": "home", "cursor": cursor}, headers=KEY)
+    assert resp.status_code == 400, resp.text
+
+
 def test_bad_cursor_is_400(store, cache, settings):
     store.upsert_catalog(_doc(51))
     with client(store, cache, settings) as c:
@@ -152,11 +228,56 @@ def test_bad_cursor_is_400(store, cache, settings):
     assert resp.status_code == 400
 
 
+def test_recommend_loads_catalog_once_and_caches_aggregates(store, cache, settings):
+    from dataclasses import replace
+
+    from app.models import RecommendRequest
+    from app.service import RecommendService
+
+    for drama_id in (1, 2, 3):
+        store.upsert_catalog(_doc(drama_id))
+    store.save_heat({1: 3.0, 2: 2.0, 3: 1.0})
+    calls = {"online_docs": 0, "aggregates": 0}
+    original_docs, original_aggs = store.online_docs, store.aggregates
+
+    def online_docs():
+        calls["online_docs"] += 1
+        return original_docs()
+
+    def aggregates(since):
+        calls["aggregates"] += 1
+        return original_aggs(since)
+
+    store.online_docs, store.aggregates = online_docs, aggregates
+
+    service = RecommendService(store, cache, replace(settings, stats_cache_seconds=60))
+    service.recommend(RecommendRequest(scene="home", user_id=1))
+    assert calls["online_docs"] == 1  # 召回复用同一份目录，不再读第二遍
+    service.recommend(RecommendRequest(scene="home", user_id=2))
+    assert calls["aggregates"] == 1  # 缓存期内不重复跑全站聚合
+
+    uncached = RecommendService(store, cache, replace(settings, stats_cache_seconds=0))
+    uncached.recommend(RecommendRequest(scene="home"))
+    uncached.recommend(RecommendRequest(scene="home"))
+    assert calls["aggregates"] == 3
+
+
+def test_shutdown_stops_jobs_scheduler(store, cache, settings, monkeypatch):
+    from app import api
+
+    monkeypatch.setenv("REC_JOBS_ENABLED", "1")
+    with client(store, cache, settings):
+        scheduler = api._jobs
+        assert scheduler is not None and scheduler._thread.is_alive()
+    assert api._jobs is None
+    assert not scheduler._thread.is_alive()
+
+
 def test_exclude_drama_ids(store, cache, settings):
     for drama_id in (61, 62):
         store.upsert_catalog(_doc(drama_id))
-        cache.set_heat({drama_id: 1.0})
-        store.save_heat({drama_id: 1.0})
+    cache.set_heat({61: 1.0, 62: 1.0})
+    store.save_heat({61: 1.0, 62: 1.0})
     with client(store, cache, settings) as c:
         body = c.post("/v1/recommend", json={"scene": "home", "exclude_drama_ids": [61]}, headers=KEY).json()
     assert [item["drama_id"] for item in body["items"]] == [62]

@@ -12,7 +12,7 @@ import math
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
-from .store import DramaAggregate, DramaDoc, UserState
+from .store import DramaAggregate, DramaDoc
 
 # 贝叶斯平滑的先验强度：样本少时向全局均值收敛，避免 1/1 = 100% 完成率霸榜。
 PRIOR = 20.0
@@ -103,16 +103,6 @@ class FeatureBuilder:
             return 0.35  # 不知道上架时间：给中间偏低的固定值，不因为缺失而拿满分
         age_days = max(0.0, (ts - published_at).total_seconds() / 86400.0)
         return round(0.5 ** (age_days / self.half_life_days), 6)
-
-    def user_bias(self, user_state: UserState | None, doc: DramaDoc) -> float:
-        """用户对这部剧所属标签的历史完成倾向，[-0.2, +0.2]，作为 p_finish 的微调。"""
-        if not user_state or not user_state.tag_weights or not doc.tags:
-            return 0.0
-        weights = [user_state.tag_weights.get(tag, 0.0) for tag in doc.tags]
-        if not weights:
-            return 0.0
-        value = sum(weights) / len(weights)
-        return max(-0.2, min(0.2, value))
 
 
 class Scorer:

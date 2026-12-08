@@ -1,6 +1,7 @@
 """离线任务：热度、I2I（简化 Swing）、用户画像。进程内定时跑，也可以当一次性脚本跑。
 
     python -m app.jobs --once            # 跑一轮就退出（cron / 手工）
+    python -m app.jobs                   # 前台常驻，每 REC_JOBS_INTERVAL_SECONDS 跑一轮
     REC_JOBS_ENABLED=1 python -m app.main  # 进程内定时（默认关，compose 里可开）
 
 全是 SQL 聚合 + 简单数学，没有 Flink / 向量库。结果写 Redis（主读）和 MySQL（兜底）。
@@ -12,44 +13,35 @@ import math
 import threading
 from datetime import datetime, timedelta, timezone
 
+from .heat import HEAT_EVENT_WEIGHTS
 from .logging import log
-
-EVENT_WEIGHTS = {
-    "impression": 0.05,
-    "cover_click": 0.5,
-    "rec_click": 0.5,
-    "play_start": 1.0,
-    "progress": 0.3,
-    "complete": 2.0,
-    "next_ep": 1.0,
-    "unlock": 3.0,
-}
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def heat_scores(aggregates: dict, half_life_days: float) -> dict[int, float]:
-    """热度 = 行为加权计数 × 时间衰减。
+def heat_scores(aggregates: dict) -> dict[int, float]:
+    """热度 = 行为加权计数 ×（0.5 + 平滑完成率）。
 
-    Phase 1 的聚合窗口是固定的（``heat_window_days``），衰减按窗口中点估计，够用；
-    换成按天统计的滚动加权时，只改这个函数。
+    时间衰减不在这里做：传进来的应该是 ``store.decayed_aggregates`` 的结果，每条事件已经按
+    自己的年龄（半衰期 ``REC_HEAT_HALF_LIFE_DAYS``）衰减过。对所有剧乘同一个系数不会改变排名。
     """
-    decay = 0.5 ** (1.0 / max(0.1, half_life_days))
+    w = HEAT_EVENT_WEIGHTS
     out = {}
     for drama_id, agg in aggregates.items():
+        # clicks 里 cover_click / rec_click 已经合并计数，两者权重相同
         raw = (
-            0.05 * agg.impressions
-            + 0.6 * agg.clicks
-            + 1.0 * agg.play_starts
-            + 2.0 * agg.completes
-            + 1.0 * agg.next_eps
-            + 3.0 * agg.unlocks
+            w["impression"] * agg.impressions
+            + w["cover_click"] * agg.clicks
+            + w["play_start"] * agg.play_starts
+            + w["complete"] * agg.completes
+            + w["next_ep"] * agg.next_eps
+            + w["unlock"] * agg.unlocks
         )
         # 完成率高的剧在小样本下也获得一点加权，对应「新剧靠早期完成率进热榜」
         finish = (agg.completes + 2.0) / (agg.play_starts + 6.0)
-        out[int(drama_id)] = round(raw * (0.5 + finish) * decay, 6)
+        out[int(drama_id)] = round(raw * (0.5 + finish), 6)
     return out
 
 
@@ -105,8 +97,8 @@ def user_profiles(store, window_days: int) -> dict[int, dict]:
 def run_once(store, cache, settings) -> dict:
     started = _now()
     window = started - timedelta(days=settings.heat_window_days)
-    aggregates = store.aggregates(window)
-    heat = heat_scores(aggregates, settings.heat_half_life_days)
+    aggregates = store.decayed_aggregates(window, settings.heat_half_life_days, started)
+    heat = heat_scores(aggregates)
 
     # 只保留 ONLINE 剧目的热度：下架的剧不该继续占热榜
     online = {doc.drama_id for doc in store.online_docs()}
@@ -139,11 +131,23 @@ class Scheduler:
         self._stop = threading.Event()
 
     def start(self) -> None:
+        """进程内后台线程（随 API 进程启动）。"""
         self._thread = threading.Thread(target=self._loop, name="rec-jobs", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    def run_forever(self) -> None:
+        """在当前线程里常驻跑（独立的 jobs 进程用）；Ctrl-C / ``stop()`` 后返回。"""
+        try:
+            self._loop()
+        except KeyboardInterrupt:
+            self.stop()
+
+    def stop(self, timeout: float | None = 5.0) -> None:
         self._stop.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            # 正在跑的那一轮跑完再退，避免关库连接时任务还在写
+            thread.join(timeout)
 
     def _loop(self) -> None:
         interval = max(30.0, float(self.settings.jobs_interval_seconds))
@@ -156,39 +160,39 @@ class Scheduler:
 
 
 def main(argv=None) -> int:
-    """``python -m app.jobs --once``：跑一轮就退出，适合 cron 或 ``docker compose run``。"""
+    """``python -m app.jobs --once`` 跑一轮就退出（cron / ``docker compose run``）；
+    不带 ``--once`` 时在前台常驻，每 ``REC_JOBS_INTERVAL_SECONDS`` 跑一轮，直到进程被停掉。"""
     import argparse
-    import os
 
-    from .cache import RecCache
     from .config import Settings
 
     parser = argparse.ArgumentParser(description="rec-service offline jobs")
-    parser.add_argument("--once", action="store_true", help="run one pass and exit (default)")
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="run one pass and exit; without it, keep running every REC_JOBS_INTERVAL_SECONDS",
+    )
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
-    if args.once:
-        from .mysql_store import MySqlStore
-
-        store = MySqlStore(settings)
-        store.migrate()
-    else:  # pragma: no cover - 兜底：不带 --once 时按常驻定时器跑
-        from .mysql_store import MySqlStore
-
-        store = MySqlStore(settings)
-        store.migrate()
-        scheduler = Scheduler(store, _cache(settings), settings)
-        scheduler.start()
-        return 0
-
-    import redis
-
-    cache = RecCache(redis.Redis.from_url(settings.redis_url, decode_responses=True), settings.redis_prefix)
-    run_once(store, cache, settings)
-    if not os.environ.get("REC_KEEP_OPEN"):  # 便于在容器里用一次性任务
+    store = _store(settings)
+    store.migrate()
+    cache = _cache(settings)
+    try:
+        if args.once:
+            run_once(store, cache, settings)
+        else:
+            # 必须在前台阻塞：daemon 线程会随主线程返回一起被杀掉，一轮都跑不了
+            Scheduler(store, cache, settings).run_forever()
+    finally:
         store.close()
     return 0
+
+
+def _store(settings):  # pragma: no cover - 测试里替换成内存实现
+    from .mysql_store import MySqlStore
+
+    return MySqlStore(settings)
 
 
 def _cache(settings):  # pragma: no cover

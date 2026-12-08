@@ -115,6 +115,8 @@ docker compose restart rec-service      # 启动时自动建表（sql/001_schema
 docker compose run --rm rec-service python -m app.jobs --once
 ```
 
+不带 `--once` 时 `python -m app.jobs` 在前台常驻，每 `REC_JOBS_INTERVAL_SECONDS` 跑一轮，适合单独起一个 jobs 容器。
+
 ## 配置
 
 全部来自环境变量，仓库里没有真实密钥。完整列表见 [`.env.example`](../.env.example)。常用的：
@@ -126,13 +128,15 @@ docker compose run --rm rec-service python -m app.jobs --once
 | `REC_REDIS_PREFIX` | `rec:` | 所有 key 的前缀 |
 | `REC_MQ_EXCHANGE` | `rec.events` | 自己的 topic 交换机 |
 | `REC_MQ_ENABLED` | `1` | 关掉就只走 HTTP 入口（本地调试方便） |
-| `REC_WEIGHTS` | 空 | JSON，只覆盖要改的场景 / 特征，例如 `{"home":{"heat":0.8},"next":{"finish":2.0}}` |
+| `REC_WEIGHTS` | 空 | JSON，只覆盖要改的场景 / 特征，例如 `{"home":{"heat":0.8},"next":{"finish":2.0}}`；场景只能是 `home` / `related` / `next`，写错直接拒绝启动 |
 | `REC_TAG_CHANNEL` | `auto` | `auto`（有标签才开）/ `off` / `force` |
 | `REC_IMPRESSION_DECAY` | `0.45` | 24h 内展示过的剧的分数系数 |
 | `REC_MAX_ADJACENT_SAME_TAG` | `2` | 相邻同标签上限 |
 | `REC_CONTINUE_BOOST` | `1.25` | 首页里 continue（接着看）的分数倍数 |
 | `REC_COMPLETED_DOWNWEIGHT` | `0.15` | 已看完的剧的分数系数 |
 | `REC_EXPLORE_RATIO` | `0.1` | 尾部探索比例；设 0 关闭 R6 |
+| `REC_HEAT_HALF_LIFE_DAYS` | `3` | 离线热度里每条行为按自身年龄衰减的半衰期（天） |
+| `REC_STATS_CACHE_SECONDS` | `30` | 全站行为聚合（排序特征）在进程内缓存的秒数；0 = 每个请求都查库 |
 
 ## Demo 侧需要接的地方（另一位 owner）
 

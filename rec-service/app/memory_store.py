@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timezone
 
+from .heat import decay_factor
 from .mysql_store import _build_user_state, _dt
 from .store import DramaAggregate, DramaDoc, UserState
 
@@ -74,24 +75,34 @@ class MemoryStore:
         return list(self.events.values())
 
     def aggregates(self, since: datetime) -> dict[int, DramaAggregate]:
+        return self._aggregate(since, lambda _ev: 1)
+
+    def decayed_aggregates(self, since: datetime, half_life_days: float, now: datetime) -> dict[int, DramaAggregate]:
+        return self._aggregate(
+            since,
+            lambda ev: decay_factor((now - ev["reported_at"]).total_seconds(), half_life_days),
+        )
+
+    def _aggregate(self, since: datetime, weight) -> dict[int, DramaAggregate]:
         out: dict[int, DramaAggregate] = {}
         for ev in self.events.values():
             if ev["drama_id"] is None or ev["reported_at"] < since:
                 continue
             agg = out.setdefault(int(ev["drama_id"]), DramaAggregate())
             etype = ev["event_type"]
+            w = weight(ev)
             if etype == "impression":
-                agg.impressions += 1
+                agg.impressions += w
             elif etype in ("cover_click", "rec_click"):
-                agg.clicks += 1
+                agg.clicks += w
             elif etype == "play_start":
-                agg.play_starts += 1
+                agg.play_starts += w
             elif etype == "complete":
-                agg.completes += 1
+                agg.completes += w
             elif etype == "next_ep":
-                agg.next_eps += 1
+                agg.next_eps += w
             elif etype == "unlock":
-                agg.unlocks += 1
+                agg.unlocks += w
         return out
 
     def user_state(self, user_id: int, since: datetime) -> UserState:
@@ -138,7 +149,8 @@ class MemoryStore:
         return [(uid, len(dramas), len(completed.get(uid, set())), last[uid]) for uid, dramas in started.items()]
 
     def save_heat(self, heat: dict[int, float]) -> None:
-        self.heat.update({int(k): float(v) for k, v in heat.items()})
+        # 整表替换，和 MySqlStore / Redis 的全量重建口径一致
+        self.heat = {int(k): float(v) for k, v in heat.items()}
 
     def save_i2i(self, pairs: dict[int, list[tuple[int, float, int]]]) -> None:
         self._i2i = {int(k): list(v) for k, v in pairs.items()}

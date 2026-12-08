@@ -71,9 +71,13 @@ def create_app(settings: Settings | None = None, store=None, cache: RecCache | N
             start_mq(runtime)
         if _jobs_enabled():
             start_jobs(runtime)
-        yield
-        stop_mq()
-        store_.close()
+        try:
+            yield
+        finally:
+            # 先停写入方（MQ 消费、离线任务），再关库连接
+            stop_mq()
+            stop_jobs()
+            store_.close()
 
     app = FastAPI(title="drama-vod rec-service", version="0.1.0", lifespan=lifespan)
     app.state.settings_ref = settings
@@ -184,6 +188,13 @@ def start_jobs(rt: Runtime) -> None:
 
     _jobs = job_runner.Scheduler(rt.store, rt.cache, rt.settings)
     _jobs.start()
+
+
+def stop_jobs() -> None:
+    global _jobs
+    if _jobs is not None:
+        _jobs.stop()
+        _jobs = None
 
 
 def _run_jobs_once() -> dict:  # pragma: no cover - 给运维手工调用

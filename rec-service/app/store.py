@@ -28,7 +28,10 @@ class DramaDoc:
 
 @dataclass
 class DramaAggregate:
-    """一个剧在统计窗口内的计数，用于 Phase 1 的规则特征。"""
+    """一个剧在统计窗口内的计数，用于 Phase 1 的规则特征。
+
+    ``decayed_aggregates`` 返回的是按时间衰减后的加权计数，字段值是浮点数。
+    """
 
     impressions: int = 0
     clicks: int = 0
@@ -49,7 +52,6 @@ class UserState:
     # 每部剧已看完的集（键是 ep_no，未知集号时退回 episode_id）。总集数在剧目投影里，
     # 所以要等拿到 docs 之后才能判断「整部剧看完了」。
     completed_episodes: dict[int, set[object]] = field(default_factory=dict)
-    tag_weights: dict[str, float] = field(default_factory=dict)
     impressions: dict[int, int] = field(default_factory=dict)
 
 
@@ -90,6 +92,10 @@ class Store(Protocol):
         ...
 
     def aggregates(self, since: datetime) -> dict[int, DramaAggregate]: ...
+
+    def decayed_aggregates(self, since: datetime, half_life_days: float, now: datetime) -> dict[int, DramaAggregate]:
+        """同 ``aggregates``，但每条事件按年龄指数衰减后求和（计数是浮点数），给离线热度用。"""
+        ...
 
     def user_state(self, user_id: int, since: datetime) -> UserState: ...
 

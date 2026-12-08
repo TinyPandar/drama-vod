@@ -39,6 +39,13 @@ def test_weights_reject_unknown_feature(monkeypatch):
         Settings.from_env()
 
 
+def test_weights_reject_unknown_scene(monkeypatch):
+    # 拼错的场景名不能悄悄改到 home 的权重上
+    monkeypatch.setenv("REC_WEIGHTS", '{"relatd": {"heat": 0.0}}')
+    with pytest.raises(ValueError, match="relatd"):
+        Settings.from_env()
+
+
 def test_settings_from_env_defaults(monkeypatch):
     for name in ("REC_MQ_ENABLED", "REC_TAG_CHANNEL", "REC_REDIS_PREFIX", "REC_WEIGHTS"):
         monkeypatch.delenv(name, raising=False)
