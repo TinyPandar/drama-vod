@@ -26,11 +26,11 @@
 **为什么**：任务状态机的正确性靠数据库的条件 UPDATE（围栏）。worker 领取、续租、成功提交、失败收尾都是「带 `claim_version` 的条件 UPDATE」，和 vod-api 的取消、重转在同一张表上靠行锁串行（`worker/fencing.py`、`TranscodeService`）。共库让「任务 SUCCEEDED + 资产 READY + 输出前缀切换 + Webhook 事件」能在**一个事务**里提交（`fencing.commit_success`），不需要分布式事务。证据：`scripts/test_fencing_mysql.py`（真 MySQL 8.4，34 个用例，含取消与成功事务的锁等待、GC 与提交不死锁）。
 
 **代价**：
-- 每台转码机都持有 MySQL 写权限，安全边界大（README「现状」已列）。**设计上**的问题，没有压测证据。
+- 每台转码机都持有 MySQL 写权限，安全边界大（[开发记录「容量与性能」](history.md#分支方案容量与性能plancapacity)的「现状」已列）。**设计上**的问题，没有压测证据。
 - MySQL 连接数随 worker 副本数增长：每个 worker 处理一个任务时用 1 条连接 + 心跳 / sweeper / GC 各自短连接（`worker/common.py` `db()` 每次新建）。第 4 步最多 8 个副本，没有遇到连接数问题【实测范围内】；几百个副本**未验证**。
 - worker 的 SQL 要跟着 vod-api 的表结构演进（Flyway 在 vod-api 里），两边必须一起发布。
 
-**什么时候该改**：worker 要跨机房 / 跨云部署、或接云端托管转码时（README「尚未拍板」已写，等本轮数据后决定）。改法（**设计上**）：worker 只通过 vod-api 的内部接口（或消息）上报「领取 / 续租 / 完成 / 失败」，vod-api 在本地事务里执行现在 `fencing.py` 里那些条件 UPDATE；围栏语义不变，只是执行位置从 worker 搬到 vod-api。代价是多一跳和 vod-api 需要扛续租流量（每个在跑的任务每 `WORKER_HEARTBEAT_SECONDS` 一次）。
+**什么时候该改**：worker 要跨机房 / 跨云部署、或接云端托管转码时（开发记录「容量与性能」的「尚未拍板」已写，等本轮数据后决定）。改法（**设计上**）：worker 只通过 vod-api 的内部接口（或消息）上报「领取 / 续租 / 完成 / 失败」，vod-api 在本地事务里执行现在 `fencing.py` 里那些条件 UPDATE；围栏语义不变，只是执行位置从 worker 搬到 vod-api。代价是多一跳和 vod-api 需要扛续租流量（每个在跑的任务每 `WORKER_HEARTBEAT_SECONDS` 一次）。
 
 ## 3. 数据库成为瓶颈时怎么办？
 

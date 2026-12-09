@@ -19,7 +19,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *   <li>未知 / 无效 Key 不缓存，每次都查库（与原行为一致）。</li>
  * </ul>
  * ttl &lt;= 0 关闭缓存（每个请求查库，原行为）。容量超过 max-entries 时整个清空（只会让命中率暂时下降）。
- * 基线依据见 README「ApiKeyFilter 缓存」：鉴权（查 Key 表 + 限流）把 vod-api 的上限从约 1.27 万 QPS 拉到约 4400 QPS。
+ * 基线依据见 docs/history.md「ApiKeyFilter 缓存」：鉴权（查 Key 表 + 限流）把 vod-api 的上限从约 1.27 万 QPS 拉到约 4400 QPS。
  */
 @Component
 public class ApiKeyCache {

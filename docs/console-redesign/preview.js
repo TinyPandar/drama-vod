@@ -41,7 +41,7 @@
   function icon(name) { return '<svg class="i" viewBox="0 0 16 16" aria-hidden="true">' + ICON[name] + "</svg>"; }
   window.pvIcon = icon;
 
-  // 侧栏导航：分组与顺序按 README 已定的结构。三个核心页有设计稿，其余为“后续沿用”。
+  // 侧栏导航：分组与顺序按需求（docs/history.md「管理控制台界面改版」）已定的结构。三个核心页有设计稿，其余为“后续沿用”。
   var NAV = [
     { head: "管理端", by: "用管理登录", items: [
       { id: "tenants", label: "租户与 Key", href: "tenants.html" },

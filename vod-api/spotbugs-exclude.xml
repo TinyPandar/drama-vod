@@ -5,7 +5,7 @@
   第一部分是全局关掉的噪音规则；第二部分是 2026-12-02 盘点时已有的存量（baseline），
   按「类 + 方法 + 规则」精确列出，逐条看过、不是要马上改的 bug（原因写在每条上面）。
   新代码出现的 Medium 及以上命中都会让构建失败；修掉存量后把对应条目删掉。
-  盘点明细见 README「静态质量检测」实现说明。
+  盘点明细见 docs/history.md「静态质量检测」实现说明。
 -->
 <FindBugsFilter
     xmlns="https://github.com/spotbugs/filter/3.0.0"
