@@ -101,7 +101,8 @@ docker compose --profile obs up -d prometheus   # 可选监控
 python -m pip install -r api/requirements.txt -r worker/requirements.txt httpx==0.28.1
 python -m pip install -r rec-service/requirements-dev.txt
 python scripts/contract_check.py
-for f in scripts/test_*.py; do python "$f" || echo "失败：$f"; done
+# 全部跑完，有任何一个失败就以非零退出（放在子 shell 里，exit 不会关掉当前终端）
+(status=0; for f in scripts/test_*.py; do python "$f" || { echo "失败：$f"; status=1; }; done; exit $status)
 python -m pytest -c rec-service/pytest.ini rec-service
 ```
 
