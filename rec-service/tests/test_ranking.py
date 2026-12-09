@@ -284,3 +284,30 @@ def test_freshness_feature():
     assert builder.freshness(now, now) == 1.0
     assert builder.freshness(now - timedelta(days=7), now) == 0.5
     assert 0.0 < builder.freshness(None, now) < 0.5
+
+
+def test_fallback_keeps_completed_dramas_excluded_for_related_and_next():
+    """召回只剩 seed 和已看完的剧 → 全部被过滤 → 走兜底；兜底不能把已看完的剧从热榜捞回来。"""
+    store, cache = MemoryStore(), FakeCache()
+    # 2 是热榜第一但用户已看完（1 集的剧看完了第 1 集）；3 没有热度，只能从「最新」里兜底出来
+    docs = [_doc(1, [], day=1), _doc(2, [], day=2, total=1), _doc(3, [], day=3)]
+    _seed(store, cache, docs, heat={2: 9.0, 1: 5.0})
+    cache.set_i2i({1: [(2, 0.9, 3)]})
+    store.save_i2i({1: [(2, 0.9, 3)]})
+    store.add_events(
+        [
+            {"event_id": "c1", "event_type": "complete", "user_id": 7, "drama_id": 2, "props": {"episode_no": 1}},
+        ]
+    )
+    service = _service(store, cache)
+
+    related = service.recommend(RecommendRequest(scene="related", user_id=7, seed_drama_id=1))
+    assert related.fallback == "hot"  # 确实走了兜底
+    assert [i.drama_id for i in related.items] == [3]
+
+    nxt = service.recommend(RecommendRequest(scene="next", user_id=7, seed_drama_id=1))
+    assert [i.drama_id for i in nxt.items] == [3]
+
+    # 没看完的用户照常能拿到 2：排除只针对这个用户
+    other = service.recommend(RecommendRequest(scene="related", user_id=8, seed_drama_id=1))
+    assert 2 in [i.drama_id for i in other.items]

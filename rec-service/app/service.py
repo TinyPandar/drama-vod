@@ -84,6 +84,7 @@ class RecommendService:
             log("recommend_failed", scene=req.scene, err=str(exc)[:300])
             ctx.degraded = True
             ctx.reasons.append("exception")
+            # 这里拿不到用户状态（多半正是读它时出的错），只能排除已给过的和请求里点名的
             items = self._fallback_items(req, limit + 1, ctx, skip)
 
         window = [item for item in items if item.drama_id not in skip]
@@ -131,10 +132,12 @@ class RecommendService:
         if recalled.failed:
             ctx.degraded = True
             ctx.reasons.append("recall:" + ",".join(sorted(recalled.failed)))
+        # 兜底要沿用这里已经算好的排除集合（含 related / next 下用户已看完的剧），
+        # 否则召回全被过滤后，兜底会把刚刚刻意排除的剧从热榜里又捞回来
         if not recalled.candidates:
             ctx.degraded = True
             ctx.reasons.append("empty_recall")
-            return self._fallback_items(req, want, ctx, skip)
+            return self._fallback_items(req, want, ctx, exclude)
 
         candidates = [
             (drama_id, cand)
@@ -144,7 +147,7 @@ class RecommendService:
         if not candidates:
             ctx.degraded = True
             ctx.reasons.append("all_filtered")
-            return self._fallback_items(req, want, ctx, skip)
+            return self._fallback_items(req, want, ctx, exclude)
 
         heat_map = dict(self.recaller.heat_rows(max(len(docs), 1) * 4))
         glob = self.features.global_stats(aggregates, heat_map)
@@ -264,11 +267,15 @@ class RecommendService:
         return aggregates
 
     def _fallback_items(
-        self, req: RecommendRequest, want: int, ctx: RecommendContext, skip: set[int] | None = None
+        self, req: RecommendRequest, want: int, ctx: RecommendContext, also_exclude: set[int] | None = None
     ) -> list[RankedItem]:
-        """rec 内部拿不到候选时的保守结果：只用热度 + 最新，来源标 fallback。"""
+        """rec 内部拿不到候选时的保守结果：只用热度 + 最新，来源标 fallback。
+
+        ``also_exclude``：调用方已经确定不能出现的剧（翻页已给过的、related / next 下用户已看完的）。
+        请求里的 ``exclude_drama_ids`` 和 seed 这里总会排除。
+        """
         ctx.fallback = "hot"
-        exclude = set(req.exclude_drama_ids or []) | (skip or set())
+        exclude = set(req.exclude_drama_ids or []) | (also_exclude or set())
         if req.seed_drama_id:
             exclude.add(req.seed_drama_id)
         docs = {doc.drama_id: doc for doc in self.store.online_docs()}
