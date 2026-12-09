@@ -1,0 +1,252 @@
+openapi: 3.0.3
+info:
+  title: drama-vod rec-service contract
+  version: "0.1.0"
+  description: |
+    推荐域服务的内部接口。调用方只有 Demo（`api/`）；Core（`vod-api`）不调用。
+    播放链路（play token / HLS / key）完全不经过本服务。
+
+    鉴权：请求头 `X-Rec-Service-Key`（服务 token，来自 `REC_SERVICE_KEY` 环境变量）。
+    不接受观众会话（`Authorization: Bearer dsess1.…` 在这里无效）；401 表示服务 token 不对。
+
+    与文档的对应关系见 `docs/decisions.md`「2026-12-06 新增推荐域服务，不拆 Core」一条。
+servers:
+  - url: http://localhost:8088
+paths:
+  /healthz:
+    get:
+      summary: 健康检查（compose healthcheck 用）
+      responses:
+        "200":
+          description: MySQL 可达
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, service]
+                properties:
+                  ok: { type: boolean }
+                  service: { type: string, enum: [rec] }
+                  redis: { type: boolean }
+        "503":
+          description: MySQL 不可达
+  /metrics:
+    get:
+      summary: Prometheus 指标（rec_http_request_seconds / rec_recommend_requests_total / rec_ingest_total）
+      responses:
+        "200": { description: ok }
+  /v1/recommend:
+    post:
+      summary: 拉取推荐（home / related / next）
+      parameters:
+        - $ref: "#/components/parameters/ServiceKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecommendRequest" }
+      responses:
+        "200":
+          description: |
+            正常返回。空结果也是 200 + `items: []`；此时 `degraded=true` 且 `fallback=hot`，
+            调用方应退回旧接口（`/api/rank/hot` 或 `/api/dramas`）。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecommendResponse" }
+        "400":
+          description: 参数错误（related/next 缺 seed_drama_id、游标无法解析）
+        "401":
+          description: 服务 token 缺失或不匹配
+        "422":
+          description: 请求体结构不合法（例如未知 scene）
+  /v1/events:
+    post:
+      summary: 行为事件批量上报（幂等，event_id 是幂等键）
+      parameters:
+        - $ref: "#/components/parameters/ServiceKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EventBatch" }
+      responses:
+        "200":
+          description: 入库结果；重复的 event_id 计入 duplicate 而不是报错
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received, inserted, duplicate]
+                properties:
+                  received: { type: integer, minimum: 0 }
+                  inserted: { type: integer, minimum: 0 }
+                  duplicate: { type: integer, minimum: 0 }
+        "401": { description: 服务 token 缺失或不匹配 }
+        "422": { description: 事件字段不合法（例如未知 event_type） }
+  /v1/catalog/upsert:
+    post:
+      summary: 剧目投影 upsert（幂等，按 drama_id 覆盖）
+      description: |
+        由 Demo 汇总后推送：drama 的标题、封面、状态、总集数，以及从 episode 表汇总出来的
+        `is_paid` / `free_episode_count`。`tags` 是可选的未来字段，缺失或为空时推荐照常工作。
+      parameters:
+        - $ref: "#/components/parameters/ServiceKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CatalogUpsert" }
+      responses:
+        "200":
+          description: upsert 结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [drama_id, created]
+                properties:
+                  drama_id: { type: integer }
+                  created: { type: boolean, description: true = 第一次见到这部剧 }
+        "401": { description: 服务 token 缺失或不匹配 }
+        "422": { description: drama_id 缺失或非正 }
+components:
+  parameters:
+    ServiceKey:
+      name: X-Rec-Service-Key
+      in: header
+      required: true
+      schema: { type: string }
+  schemas:
+    RecommendRequest:
+      type: object
+      required: [scene]
+      properties:
+        user_id:
+          type: integer
+          nullable: true
+          description: "匿名时为 null。Demo 负责从 `Authorization: Bearer dsess1.…` 解出观众再传。"
+        scene:
+          type: string
+          enum: [home, related, next]
+        seed_drama_id:
+          type: integer
+          nullable: true
+          description: related / next 必填。related 里是被点开的那部剧；next 里是刚看完的那部剧。
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+          description: 缺省 20。next 场景固定返回 1 条。
+        cursor:
+          type: string
+          nullable: true
+          description: 上一次响应里的 cursor 原样回传；只对 home 有意义。
+        exclude_drama_ids:
+          type: array
+          items: { type: integer }
+          description: 调用方已知不该出现的剧（例如 Demo 已经拼进页面首屏）。
+        request_id:
+          type: string
+          nullable: true
+          description: 请求追踪 id；也会写进曝光事件，方便 join。
+    RecommendResponse:
+      type: object
+      required: [items, degraded]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/RecommendItem" }
+        cursor: { type: string, nullable: true }
+        degraded:
+          type: boolean
+          description: 有通道失败 / 排序退级 / 走了兜底时为 true
+        fallback:
+          type: string
+          nullable: true
+          enum: [hot, newest, null]
+          description: 仅 degraded 时有意义；hot 表示调用方应退回 `/api/rank/hot`（再退 `/api/dramas`）
+        request_id: { type: string, nullable: true }
+    RecommendItem:
+      type: object
+      required: [drama_id, score, reason, recall_sources]
+      properties:
+        drama_id: { type: integer }
+        score: { type: number }
+        reason:
+          type: string
+          enum: [hot, new, i2i, tag, continue, explore, fallback]
+          description: 主召回来源，按 i2i > continue > tag > hot > new > explore 取第一个
+        recall_sources:
+          type: array
+          items: { type: string }
+          description: 命中的全部通道
+        start_episode_no:
+          type: integer
+          nullable: true
+          description: continue 时是续播集号；next 场景通常是 1
+    EventBatch:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/BehaviorEvent" }
+    BehaviorEvent:
+      type: object
+      required: [event_id, event_type]
+      properties:
+        event_id:
+          type: string
+          maxLength: 128
+          description: 幂等键。同一条事件重投只入库一次。
+        event_type:
+          type: string
+          enum: [impression, cover_click, play_start, progress, complete, next_ep, unlock, rec_click]
+          description: |
+            `unlock` 由 Demo 在 `POST /api/users/{uid}/unlock` 成功之后转发，不是播放器单独上报的路径。
+        user_id: { type: integer, nullable: true }
+        drama_id: { type: integer, nullable: true }
+        episode_id: { type: integer, nullable: true }
+        ts:
+          type: string
+          nullable: true
+          description: 客户端时间（ISO-8601）。缺失时按落库时间算。
+        props:
+          type: object
+          additionalProperties: true
+          description: |
+            watch_ms / duration_ms / scene / rec_request_id / position 等。
+            `progress` 与 `complete` 建议带 `episode_no`，用于判断「看完整部剧」。
+    CatalogUpsert:
+      type: object
+      required: [drama_id]
+      properties:
+        drama_id: { type: integer, minimum: 1 }
+        title: { type: string, maxLength: 200 }
+        cover_key: { type: string, nullable: true }
+        status:
+          type: string
+          description: ONLINE / OFFLINE / DRAFT 等；缺省按 ONLINE 处理。只有 ONLINE 会进推荐。
+        total_episodes: { type: integer, minimum: 0 }
+        tags:
+          type: array
+          items: { type: string }
+          description: |
+            可选。这一轮 Demo 的 drama 表没有 tags 列，所以通常缺失或为空；
+            此时 R4 Tag 通道自动关闭，其余通道不受影响。
+        is_paid:
+          type: boolean
+          description: |
+            可选投影字段。付费与否在 episode 上（`episode.is_paid` / `price_coins`），
+            由 Demo 汇总后推送，不是 drama 表的列。
+        free_episode_count:
+          type: integer
+          minimum: 0
+          description: 同上，Demo 从 episode 汇总出来的免费集数。
+        published_at:
+          type: string
+          nullable: true
+          description: 上架时间；缺省时 R2 New 退化为按 drama_id 倒序。
+        updated_at:
+          type: string
+          nullable: true

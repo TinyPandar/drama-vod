@@ -1,0 +1,4 @@
+# rec-service 测试依赖（CI 与本地一致）。版本随 requirements.txt 固定在同一批。
+-r requirements.txt
+httpx==0.28.1
+pytest==8.3.4

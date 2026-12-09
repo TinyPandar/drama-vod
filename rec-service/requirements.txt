@@ -1,0 +1,9 @@
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic==2.10.4
+pymysql==1.1.1
+# MySQL 8 默认用 caching_sha2_password 认证，pymysql 需要它才能连上（api/、worker/ 同样依赖）
+cryptography==44.0.0
+redis==5.2.1
+pika==1.3.2
+prometheus-client==0.21.1

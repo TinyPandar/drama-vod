@@ -182,3 +182,88 @@
 
 - Ruff 0.17 默认规则集里只报告的那部分（BLE001、SIM115、PLW1510 等，以及 Linux 上才看得到的 EXE002）以后是否逐步纳入门禁，留给后续单独决定。
 - `loadtest/` 不在本轮 Ruff 范围内，是否纳入另议。
+
+## 2026-12-06 新增推荐域服务，不拆 Core（`cursor/rec-service-f0ab`）
+
+**决定**
+
+- 新增独立的推荐域服务 `rec-service/`（Python 3 + FastAPI，compose 里端口 8088），**不拆 Core**：`vod-api` 仍是模块化单体，Core 继续只管资产 / 转码 / 播放 token，不新增剧集域、不新增推荐逻辑。推荐是并列的第二个域服务，和 `api`（Demo）、`worker`（转码）平级。这一条的措辞是为了避免把「新增一个服务」误读成违反 2026-11-19 与 2026-12-02 记录里「模块化单体、不拆 Core」的口径：拆的是新域，不是把 Core 拆开。
+- 推荐单位是**剧（drama）**，不是集。同剧下一集仍由 Demo 自己做（`ep_no + 1`），rec 只负责首页、相关推荐、以及「看完一部剧之后换一部」这三处。
+- 复用现有 MySQL / Redis / RabbitMQ 实例，但严格隔离：自己的库 `rec`（只写 `rec_*` 表，绝不写 `vod` 的业务表）、Redis 只用 `rec:` 前缀（`rec:heat`、`rec:new`、`rec:i2i:{drama}`、`rec:imp:{user}:{drama}`）、RabbitMQ 只用自己的 topic 交换机 `rec.events` 和队列 `rec.catalog.upsert` / `rec.behavior.v1`（各自带 `.dlq`）。Demo 现有 `rank:hot:{yyyymmdd}` 与 `play:cnt:` 不动。
+- 播放链路（play token / HLS / AES key）与 rec **零依赖**：请求不经过 rec，rec 挂了也不影响开播。`api/`、`vod-api/`、`nginx/` 的播放代码本轮一行不改。
+- rec 不可用时 Demo 退回现有接口：热榜 `/api/rank/hot`（Redis `rank:hot:{yyyymmdd}`）→ 再退 `/api/dramas`（按 id 倒序）。rec 自己拿不到候选时也返回 200 + `items: []`、`degraded=true`、`fallback="hot"`，让调用方按同一顺序退。
+- 在线链路：召回（并行）→ 合并去重 → 排序 → 重排 → 响应。召回通道：R1 Hot（`rec:heat`，热度不只是开播次数，完成 / 解锁加权）、R2 New（ONLINE 剧按 `published_at` / `drama_id`）、R3 I2I（离线共现写 `rec:i2i:{drama}`）、R4 Tag（用户偏好标签 ∩ 剧标签）、R5 Continue（未看完的剧 + 续播集号）、R6 Explore（长尾小比例抽样）。
+- 冷启动：新用户（无行为）只走 R1 + R2 + R6，不进 R3；新剧进 R2，并且可以凭早期完成率进 R1（不再有「新剧无向量」的问题，因为根本没有向量）。
+- Phase 1 排序是**可配置的多目标线性加权**，不是神经网络：
+
+  `score = w_c*p_click + w_f*p_finish + w_n*p_next + w_p*p_pay + w_h*heat' + w_r*freshness`
+
+  `p_*` 都是带贝叶斯平滑的统计 / 规则代理（全局与分剧的曝光→点击、开播→完成、完成→下一集、开播→解锁比率，先验强度 20）。权重按场景配置，可用 `REC_WEIGHTS`（JSON）覆盖部分场景 / 特征。特征向量 `FeatureVector` 是留好的接口：以后换 LR / LightGBM 只替换 `Scorer` 实现，召回与重排不用动。
+- 重排规则：去重；已看完的剧降权并整体下沉（`REC_COMPLETED_DOWNWEIGHT`，默认 0.15），首页里 continue 的剧加权（`REC_CONTINUE_BOOST`，默认 1.25）；`related` / `next` 场景直接过滤掉已看完的剧；相邻同标签不超过 2 条（`REC_MAX_ADJACENT_SAME_TAG`）；24h 内展示过的剧降权（`rec:imp:*`，系数 `REC_IMPRESSION_DECAY`）；尾部保留一小比例 explore（只在 home，related / next 有明确语义，不塞随机长尾）。
+- 内部降级：某个召回通道抛错就跳过它并在响应里记 `degraded`；排序抛错就用召回分 / 热度分兜底排序；Redis 不可用时热度和 I2I 都改读 MySQL 快照表（`rec_heat` / `rec_i2i`），曝光疲劳退化为不降权。
+- 离线任务（`app/jobs.py`，进程内定时，也可 `python -m app.jobs --once`）：热度（行为加权 + 时间衰减）、I2I（简化 Swing：共现用户数 / sqrt(两侧用户数)，阈值 `REC_I2I_MIN_USERS`）、用户画像快照。写 Redis（主读）和 MySQL（兜底）。本轮不引入 Flink / Spark / 向量库 / ES / Feast / GPU / DNN / MMoE。
+- 契约见 `docs/contracts/rec-service.openapi.yaml`、`rec-catalog-upsert.v1.schema.json`、`rec-behavior.v1.schema.json`。MQ 消息体与 HTTP body 是同一份 JSON，两条入口共用 `Ingestor`。
+
+**与 Demo / 控制面已经冻结的约定**（对方 owner 负责 `api/` 的一侧，本 PR 不接手）
+
+1. **标签**：这一轮 drama 表不加 tags 列，Core / Demo 都不加 tags 迁移。R4 Tag 默认关闭（`REC_TAG_CHANNEL=auto`：目录里一条标签都没有就整条通道关闭，并在召回结果里记为 disabled）。catalog upsert 的 `tags` 是可选字段，收了也只是存着，等以后真的有标签再开；缺失 / 空列表时推荐必须照常工作。
+2. **付费信息**：`is_paid` / `free_episode_count` **不是** drama 表的列。付费在集上（`episode.is_paid` / `price_coins`），由 Demo 汇总后作为投影字段推给 rec。rec 存进 `rec_drama_doc` 只用于排序特征（`p_pay`）和展示兜底，不改 Demo 的表结构，也不在任何文档里把它们写成 drama 的列。
+3. **目录同步归 Demo（`api/`），不归 vod-api**。需要发 `rec.catalog.upsert` 的写路径：
+   - 建剧（Demo 建剧默认 `ONLINE`）；
+   - 建集（`total_episodes`、`is_paid`、`free_episode_count` 会变）；
+   - 转码完成、这一集变成 `READY`（免费集数 / 可播集数会变）。
+
+   `cover_key` 目前没有修改封面的 HTTP 接口，也没有「下架」接口，所以「改封面」「下架」这两类事件等写路径出现时再接。**不往 vod-api 里加目录钩子**：Core 完全不知道 rec 的存在。rec 这一侧已经实现了消费与幂等 upsert（HTTP + MQ 两条入口），Demo 只要按上面三个点调用即可。
+4. **观众鉴权**：Demo 的观众会话是 `Authorization: Bearer dsess1.…`，由 Demo 解出 `user_id` 再调 rec；匿名时 `user_id` 传 null。`GET /api/recommend/*`、`POST /api/behaviors` 允许匿名。`unlock` 事件在现有 `POST /api/users/{uid}/unlock` 成功之后由 Demo 转发，**不新增播放器上报的解锁路径，也不新增 unlock 接口**。rec 只认 `X-Rec-Service-Key` 这个服务 token，不接受观众会话。
+5. **下架 / 无可播集**：Demo 组装展示字段时会丢掉非 `ONLINE` 或没有可播集的剧，所以过期目录不会漏给观众。rec 仍然只推荐 `rec_drama_doc.status='ONLINE'` 的剧（status 缺失时按 ONLINE），并容忍最终一致：下架事件晚到期间，Demo 侧的过滤是最后一道闸。
+6. **双写与兜底**：Demo 现有的每日热榜 `rank:hot:{yyyymmdd}` 继续双写，`/api/rank/hot`、`/api/dramas` 继续作为 rec 不可用时的兜底。rec 的键一律 `rec:` 前缀，两套热度互不覆盖。服务间 token 只从环境变量来（`REC_SERVICE_KEY`），仓库里不出现真实值；非 dev 下为空或过短拒绝启动，dev 下退回 `dev-rec-key` 并打警告。
+
+**原因**
+
+- 现在的「推荐」只有 Demo 里一个按开播次数 `ZINCRBY` 的日榜，没有行为事件，也没有任何个性化；要改一次排序就得改 Demo 的播放代码，和播放链路的稳定性绑在一起。
+- 单独一个服务可以把「事件 → 离线统计 → 在线召回排序」这条链路和 Demo 的接口演进解耦：Demo 只负责把已经发生的事转发过来，rec 自己升级排序（线性 → LR/LightGBM）不需要动播放。
+- 不拆 Core：Core 的边界是资产 / 转码 / 播放凭据，剧集元数据这一轮仍在 Demo 的 MySQL 里；把 Core 拆开既不解决推荐的问题，也会破坏既有的模块化单体口径。
+- 线性加权而不是上模型：现在没有样本，也没有标签，任何 DNN / MMoE 都只会过拟合到「热度最高的那几部」。先让特征接口和事件流跑起来，等样本够了再在同一接口后面换模型。
+
+**排除**
+
+- 不拆 Core，不改 `vod-api` 的资产 / 转码 / 播放语义，不在 Core 里加剧集或推荐域。
+- 不改播放路径（play token / HLS / key / nginx 回源），不在播放请求里同步调 rec。
+- 本轮不做向量召回、ES、Feast、Flink、GPU、DNN、MMoE，也不做实时特征平台。
+- 不给 Core / Demo 的 drama 表加 tags 列，不为 `is_paid` / `free_episode_count` 改 Demo 的表结构。
+- 不新增解锁接口，不新增播放器侧的「解锁」上报，不处理观众会话（rec 只认服务 token）。
+- 不接管 `api/`：Demo 的聚合、`/api/behaviors`、catalog 发布、播放器埋点由另一位 owner 在合入 `main` 之后接。
+
+**未定**
+
+- Demo 侧具体在哪一层发目录事件（同一事务里同步发，还是后台线程 / outbox 异步发）。rec 的两条入口都幂等，重复发送无害；但「转码 READY 后多久推」需要 Demo 那边决定。
+- 行为事件走 MQ 还是 HTTP 批量：两者都已实现，选哪个、批量多大、失败如何重试，由 Demo 侧定。
+- 权重初值（现在是有理有据的猜测，不是调出来的）与 LR/LightGBM 的切换门槛（样本量、评估指标）。
+- 「相邻同标签不超过 2 条」在标签真的上线后是否需要按场景分别配置。
+- 是否为 rec 增加独立 MySQL 实例或独立库实例；本轮共用实例、独立库。
+
+**怎么验证**
+
+- `cd rec-service && python3 -m pytest`（105 个用例，不连 MySQL / Redis / RabbitMQ）：home / related / next、事件幂等、目录 upsert、空结果与降级、线性加权可配置、平滑、完成率排序、同标签相邻上限、曝光疲劳、已看完下沉、Redis 不可用退 MySQL、schema 只碰 `rec_*` 表、依赖清单含 MySQL 8 认证所需的 `cryptography`；以及翻页不重不漏、畸形 cursor 回 400、连接池出错不漏名额、带时区时间按 UTC 存、MQ 遇库暂时不可用重投而不进死信、热度按每条事件年龄衰减、离线结果整表替换、related / next 走兜底时也不推已看完的剧。
+- `python scripts/test_rec_contract.py`（仓库根目录）：HTTP 契约快照，字段集合与错误码和 `docs/contracts/rec-service.openapi.yaml` 对齐。
+- `docker compose up -d --build rec-service`：`curl localhost:8088/healthz`，再带 `X-Rec-Service-Key` 调一次 `/v1/recommend`。播放路径不受影响（`/api/episodes/{id}/play` 与之前一致）。
+
+## 2026-12-08 修 `browser_check.py`（`cursor/rec-service-f0ab`）
+
+**决定**
+
+- 不再沿用前两轮「不修 `browser_check.py`」的排除项。它是 Compose live 里最常见的红灯，而且和提交内容无关：同一个提交时过时挂（`main` 的 `0f66e72`、`b353250` 都是），最近 30 次运行里它挂了 7 次。
+- 改成和 `player_live.py` 一样由 Playwright 启动 Chromium（`CHROME_BIN` 仍可指定本机浏览器），不再手动走 CDP。
+- 由「固定睡 12 秒、打印状态、不做判断」改为真正判定：播放进度超过 1 秒才算通过；播放页弹出拦截层（要登录 / 要解锁 / 还在转码 / 播放中断）或超时（默认 60 秒，`BROWSER_CHECK_TIMEOUT` 可调）算失败，打印原因、`vodState` 和页面日志末尾，在 GitHub Actions 里同时写成注解。
+- 没有脚本再用 `websocket-client`，从 Compose live 的依赖里去掉。
+
+**原因**
+
+- 旧脚本只等 10 秒连 Chrome 调试端口，Chrome 起得慢就因为 `tabs` 未定义退出 1；固定的 9333 端口和 `/tmp/cdp` 配置目录在 Windows 上也用不了（README 的验收记录里写过这个坑）。
+- 它从不判断是否真的在播：播不了照样退出 0，红的时候反而多半是假红。
+- Actions 日志要登录才能看，红了看不到原因；注解是公开的。
+
+**怎么验证**
+
+- 本地用一个只提供 `nginx/html/index.html` 和播放接口的桩（ffmpeg `testsrc2` 生成的 H.264 HLS）配 Edge 跑：能播的集连续 5 次通过，每次 4–5 秒，首帧 0.6–1 秒；402 时 3 秒内失败并写明「本集需要解锁」；分片一直不回时按超时失败，日志停在「master 解析完成」；浏览器路径不存在、页面打不开时都给出可读原因。
+- CI：Compose live 的「验收脚本」一步里的 `browser_check.py`。

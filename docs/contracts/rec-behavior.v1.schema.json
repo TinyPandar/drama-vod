@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://drama-vod/contracts/rec-behavior.v1.schema.json",
+  "title": "rec.behavior.v1",
+  "description": "Demo 推给 rec-service 的行为事件批次。MQ 消息体与 HTTP POST /v1/events 用同一份 JSON（也可以只发单个事件对象）。event_id 是幂等键。",
+  "type": "object",
+  "required": ["events"],
+  "additionalProperties": true,
+  "properties": {
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["event_id", "event_type"],
+        "additionalProperties": true,
+        "properties": {
+          "event_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "impression",
+              "cover_click",
+              "play_start",
+              "progress",
+              "complete",
+              "next_ep",
+              "unlock",
+              "rec_click"
+            ]
+          },
+          "user_id": { "type": ["integer", "null"] },
+          "drama_id": { "type": ["integer", "null"] },
+          "episode_id": { "type": ["integer", "null"] },
+          "ts": { "type": ["string", "null"] },
+          "props": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "watch_ms": { "type": "integer" },
+              "duration_ms": { "type": "integer" },
+              "scene": { "type": "string", "enum": ["home", "related", "next"] },
+              "rec_request_id": { "type": "string" },
+              "position": { "type": "integer" },
+              "episode_no": { "type": "integer" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "events": [
+        {
+          "event_id": "6f2a1c10-1",
+          "event_type": "impression",
+          "user_id": null,
+          "drama_id": 12,
+          "episode_id": null,
+          "ts": "2026-12-01T08:30:00",
+          "props": { "scene": "home", "rec_request_id": "r-9f3", "position": 0 }
+        },
+        {
+          "event_id": "6f2a1c10-2",
+          "event_type": "progress",
+          "user_id": 71,
+          "drama_id": 12,
+          "episode_id": 1201,
+          "ts": "2026-12-01T08:31:20",
+          "props": {
+            "scene": "related",
+            "rec_request_id": "r-9f3",
+            "watch_ms": 480000,
+            "duration_ms": 600000,
+            "episode_no": 4
+          }
+        }
+      ]
+    }
+  ]
+}

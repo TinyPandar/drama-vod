@@ -1,11 +1,13 @@
-# plan/quality-ci：Ruff 的格式与 lint 配置。范围是 api/、worker/、scripts/，命令里显式给出这三个目录：
-#   ruff format --check api worker scripts
-#   ruff check api worker scripts
+# plan/quality-ci：Ruff 的格式与 lint 配置。范围是 api/、worker/、scripts/ 和 rec-service/，
+# 命令里显式给出这些目录：
+#   ruff format --check api worker scripts rec-service
+#   ruff check api worker scripts rec-service
 # loadtest/ 不在本轮范围。版本固定在 requirements-lint.txt。
-target-version = "py312"   # 与 api/、worker/ 的 python:3.12-slim 镜像和 CI 一致
+target-version = "py312"   # 与 api/、worker/、rec-service/ 的 python:3.12-slim 镜像和 CI 一致
 line-length = 120
-# 同目录模块（common、job_route 等）算第一方，import 排序时和第三方分开
-src = ["api", "worker", "scripts"]
+# 同目录模块（common、job_route 等）算第一方，import 排序时和第三方分开；
+# rec-service 里的 app / tests 同理。
+src = ["api", "worker", "scripts", "rec-service"]
 extend-exclude = ["loadtest"]
 
 [lint]
