@@ -23,7 +23,7 @@ upstream api_backend {
 
 # plan/capacity：到 vod-api 的上游连接池。之前 /api/v1/、/keys/v1/、/api/v1/qoe 用 set $var + proxy_pass http://$var，
 # 每个请求新建一条 TCP 连接、由 nginx 主动关闭，本地端口在 TIME_WAIT 里压 60 秒；持续超过约 470 新连接/秒
-# （28232 个临时端口 / 60 秒）就 connect() 报 99: Address not available、返回 502（README「单机基线」）。
+# （28232 个临时端口 / 60 秒）就 connect() 报 99: Address not available、返回 502（docs/history.md「单机基线」）。
 # - keepalive：每个 nginx worker 最多留 64 条空闲长连接复用（不是并发上限，超出的照样新建、空闲后关掉）。
 # - resolve：按上面的 resolver 每 10 秒重新解析 vod-api，容器重启换 IP 不用 reload；解析出多个地址（多实例）时轮询。
 # - keepalive_timeout 15s：短于 vod-api（Tomcat）的空闲超时，避免拿到对端刚关掉的连接。

@@ -105,7 +105,7 @@ public class UsageService {
 
     /**
      * 开播记一次 play_requests。plan/capacity：配了 {@link PlayCounter}（Redis）就只在那里累加，由 {@link PlayUsageFlusher}
-     * 定时写回（用量展示最多晚一个写回周期）；没配或 Redis 不可用时照旧直接写库。基线见 README「单机基线」：
+     * 定时写回（用量展示最多晚一个写回周期）；没配或 Redis 不可用时照旧直接写库。基线见 docs/history.md「单机基线」：
      * 直接写库时同一租户当天那一行的行锁让开播串行在约 200 QPS。
      */
     public void addPlay(long tenantId) {
